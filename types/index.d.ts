@@ -32,7 +32,15 @@ export type Run = {
 }
 export type Post = { id: string; ts: string; from: string; to: string[]; type: string; body: string }
 export type Worker = { name: string; agentId: string; brief: string; isStopped: boolean }
-export type View = { isActive: boolean; pendingDiscard: string }
+export type View = {
+  isActive: boolean
+  pendingDiscard: string
+  /** The project chosen with `--in`, and the session folder it was chosen from. */
+  folder: string
+  from: string
+  /** A problem that could not start in this folder, kept until the user names a project. */
+  held: string
+}
 
 declare module 'claude-code' {
   interface PluginState {

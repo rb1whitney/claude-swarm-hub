@@ -24,7 +24,7 @@ type Post = { id: string; ts: string; from: string; to: string[]; type: string; 
 
 async function start($: any, on: On, first: object[] = [], reply: (argv: string[]) => Reply | undefined = () => undefined) {
   const seen = {
-    runs: first, calls: [] as string[][], stdins: [] as string[], toasts: [] as string[], sends: [] as any[],
+    runs: first, calls: [] as string[][], stdins: [] as string[], cwds: [] as (string | undefined)[], toasts: [] as string[], sends: [] as any[],
     prompts: [] as string[], spawns: [] as any[], opened: 0, posts: [] as Post[], commands: [] as any[],
   }
   on('command.register', (_, e) => { seen.commands.push([e.name, e.immediate]); return { value: { command: e.name } } })
@@ -34,6 +34,7 @@ async function start($: any, on: On, first: object[] = [], reply: (argv: string[
   on('process.run', (_, e) => {
     const argv = [...e.argv].slice(2)
     seen.calls.push(argv)
+    seen.cwds.push(e.init?.cwd)
     seen.stdins.push(e.init?.stdin ?? '')
     const own = reply(argv)
     let stdout = ''
@@ -167,7 +168,89 @@ test('what goes wrong is said in one line', async ($, on) => {
   const { cmd } = await start($, on, [], argv =>
     (argv[1] === 'solve' ? { exitCode: 1, stderr: 'Note: x\nswarm: Not on PATH: agy. Install it.\n' } : undefined))
   expect(await cmd('solve it')).toBe('Not on PATH: agy. Install it.')
-  expect(await cmd('fix the login')).toMatch(/\/swarm solve fix the login/)
+})
+
+test('a problem in plain words is solved without the word solve', async ($, on) => {
+  const { seen, cmd } = await start($, on, [RUN])
+  const problem = 'using my team please review the login page.\ntest the checks'
+  expect(await cmd(problem)).toMatch(/plan comes to you/)
+  const i = seen.calls.findIndex(c => c[1] === 'solve')
+  expect(seen.stdins[i]).toBe(problem)
+})
+
+test('a mistyped command or a single word starts nobody', async ($, on) => {
+  const { cmd, ran } = await start($, on, [PLANNED])
+  expect(await cmd('aprove fix-login-1')).toMatch(/Did you mean \/swarm approve fix-login-1\?/)
+  expect(await cmd('stauts')).toMatch(/Did you mean \/swarm status\?/)
+  expect(await cmd('slove it now')).toMatch(/Did you mean \/swarm solve it now\?/)
+  expect(await cmd('login')).toMatch(/There is no command 'login'/)
+  expect(ran('solve').length + ran('approve').length).toBe(0)
+})
+
+test('a new problem that starts with a command word says how to ask it', async ($, on) => {
+  const { cmd } = await start($, on)
+  expect(await cmd('change the login page')).toMatch(/\/swarm solve change the login page/)
+})
+
+// `/home` has no commit, `/work/app` is a project.
+const inHome = (argv: string[]): Reply | undefined => {
+  if (argv[0] !== '-c') return undefined
+  return argv[2] === '~/app' || argv[2] === '/work/app' ? { stdout: '/work/app\n' } : { exitCode: 1, stderr: `${argv[2]} is a git repository without a commit.\n` }
+}
+
+test('a folder without a project keeps the request until one is named', async ($, on) => {
+  let isHome = true
+  const { seen, cmd, ran } = await start($, on, [],
+    argv => inHome(argv) ?? (argv[1] === 'solve' && isHome ? { exitCode: 1, stderr: 'swarm: /repo has no commit yet. Make one first.' } : undefined))
+  const said = await cmd('--check "npm t" fix the login')
+  expect(said).toMatch(/without a commit[\s\S]*request is kept[\s\S]*\/swarm --in <folder>/)
+  expect(said).not.toMatch(/Make one first/)
+  expect(await cmd('--in /nowhere')).toMatch(/without a commit/)
+  isHome = false
+  expect(await cmd('--in ~/app')).toMatch(/Working in \/work\/app[\s\S]*plan comes to you/)
+  expect(ran('solve')[1]).toContain('npm t')
+  expect(seen.stdins[seen.calls.findLastIndex(c => c[1] === 'solve')]).toBe('fix the login')
+  expect(await cmd('--in ~/app')).toMatch(/Describe a problem/) // started once, not twice
+  expect(ran('solve').length).toBe(2)
+})
+
+test('one solve can span several repositories', async ($, on) => {
+  const { cmd, ran } = await start($, on, [RUN])
+  await cmd('--repo ~/app --repo "/work/my infra" unify the accounts')
+  expect(ran('solve')[0]?.slice(1)).toEqual(
+    ['solve', '--background', '--host', 'claude', '--repo', '~/app', '--repo', '/work/my infra', '-'])
+})
+
+test('a wrong --repo is reported as it is, not as a wrong folder', async ($, on) => {
+  const { cmd } = await start($, on, [],
+    argv => inHome(argv) ?? (argv[1] === 'solve' ? { exitCode: 1, stderr: 'swarm: Directory does not exist: /nope' } : undefined))
+  expect(await cmd('--repo /nope fix the login')).toBe('Directory does not exist: /nope')
+})
+
+test('a kept request does not start after the user asked for something else', async ($, on) => {
+  const { cmd, ran } = await start($, on, [],
+    argv => inHome(argv) ?? (argv[1] === 'solve' ? { exitCode: 1, stderr: 'swarm: no commit' } : undefined))
+  expect(await cmd('fix the login')).toMatch(/request is kept/)
+  expect(await cmd('--in ~/app status')).toMatch(/status text/)
+  expect(await cmd('--in ~/app')).toMatch(/Describe a problem/)
+  expect(ran('solve').length).toBe(1)
+})
+
+test('a project can be named together with the problem', async ($, on) => {
+  const { seen, cmd, ran } = await start($, on, [], inHome)
+  await cmd('--in ~/app fix the login')
+  await cmd('solve --in "~/app" fix it again')
+  expect(ran('solve').length).toBe(2)
+  expect(seen.cwds[seen.calls.findLastIndex(c => c[1] === 'solve')]).toBe('/work/app')
+  await cmd('status')
+  expect(seen.cwds.at(-1)).toBe('/work/app')
+})
+
+test('the project does not change while agents work, or because the model asks', async ($, on) => {
+  const { cmd, ran } = await start($, on, [RUN], inHome)
+  expect(await cmd('--in ~/app fix it now')).toMatch(/still working in \/repo/)
+  for (const args of ['--in ~/app', 'fix it now']) expect(await cmd(args, 'model')).toMatch(/must be typed by the user/)
+  expect(ran('solve').length).toBe(0)
 })
 
 test('a status that cannot be read is said, with where to look', async ($, on) => {

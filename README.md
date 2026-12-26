@@ -38,7 +38,7 @@ a minute a toast says the plan is ready; read it with `/swarm-board`, then `/swa
 Then, on your own code:
 
 ```text
-/swarm solve the 10% discount comes out wrong in checkout
+/swarm the 10% discount comes out wrong in checkout
 ```
 
 The first solve shows your agents and asks who should work on it. Type a number, or `none` for no swarm.
@@ -62,7 +62,9 @@ bug fix to several runs at once.
 | Command | What it does |
 | --- | --- |
 | `/swarm` or `/swarm help` | List the commands |
-| `/swarm solve <problem>` | Agents discuss it and bring you a plan |
+| `/swarm <problem>` or `/swarm solve <problem>` | Agents discuss it and bring you a plan |
+| `/swarm --in <folder> [problem]` | Work in another project from here on; also starts a request that was kept |
+| `/swarm --repo <folder> --repo <folder> <problem>` | One solve across several repositories; name each one |
 | `/swarm demo` | Watch a whole run on a throwaway project |
 | `/swarm approve` | Build the plan |
 | `/swarm change <what>` | Change the plan or the result |

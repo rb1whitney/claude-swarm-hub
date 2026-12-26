@@ -1,6 +1,6 @@
 import type { Register } from 'claude-code'
 
-import { perform, printed, solve } from './actions'
+import { perform, printed, solve, workIn } from './actions'
 import { NAME_RE, ctx, refresh, render, swarm } from './core'
 import type { $ } from './core'
 import { addWorker, stopWorker, tick, turnEnded } from './workers'
@@ -8,7 +8,9 @@ import { getRuns, getView, getWorkers, setView } from './state'
 
 const POLL_MS = 3000
 const IDLE_TICKS = 5 // with nobody working, look only every fifth time
-const HELP = `/swarm solve <problem>      agents discuss it and bring you a plan
+const HELP = `/swarm <problem>            agents discuss it and bring you a plan (same as /swarm solve <problem>)
+/swarm --in <folder> ...    work in another project from here on
+/swarm --repo <folder> --repo <folder> <problem>   one solve across several repositories; name each one
 /swarm demo                 see it work on a throwaway project
 /swarm approve [--parallel] build the plan (add --parallel for approved SPLIT workstreams)
 /swarm change <what>        change the plan or the result
@@ -26,8 +28,41 @@ With more than one unfinished solve, name it first: /swarm approve <name>
 
 // Subcommands that live under /swarm-team.
 const MOVED = ['team', 'retro', 'learn', 'capabilities', 'doctor', 'stats']
+const COMMANDS = ['', 'help', 'solve', 'demo', 'approve', 'apply', 'discard', 'cancel', 'diff', 'change', 'say', 'answer',
+  'status', 'worker', 'stop']
 // These say their own errors, so they run even when the status cannot be read.
 const NEEDS_NO_RUNS = ['', 'help', 'status', 'solve', 'demo', 'worker', 'stop']
+
+/** One letter wrong, missing, extra, or two swapped. */
+function isTypo(word: string, command: string): boolean {
+  if (command.length < 4 || Math.abs(word.length - command.length) > 1) return false
+  let i = 0
+  while (i < word.length && word[i] === command[i]) i += 1
+  const a = word.slice(i)
+  const b = command.slice(i)
+  return a.slice(1) === b.slice(1) || a.slice(1) === b || a === b.slice(1)
+    || (a[0] === b[1] && a[1] === b[0] && a.slice(2) === b.slice(2))
+}
+
+type Request = { sub: string; rest: string; reply?: string }
+
+/** What the user meant: a command, or else a problem in plain words. */
+function understand(text: string): Request {
+  const [, sub = '', rest = ''] = /^(\S*)\s*([\s\S]*)$/.exec(text.trim()) ?? []
+  if (COMMANDS.includes(sub) || MOVED.includes(sub)) return { sub, rest }
+  // Starting agents costs money, so a slip in a command or a stray word asks first.
+  const meant = COMMANDS.find(c => isTypo(sub.toLowerCase(), c))
+  const asProblem = `To have agents solve it as a problem: /swarm solve ${text.trim()}`
+  if (meant) return { sub, rest, reply: `Did you mean /swarm ${`${meant} ${rest}`.trim()}?\n${asProblem}` }
+  if (!rest) return { sub, rest, reply: `There is no command '${sub}'. ${asProblem}\nAll commands: /swarm help` }
+  return { sub: 'solve', rest: text.trim() }
+}
+
+/** `--in <folder>` in front of a command or a problem, also after `solve`. */
+function splitFolder(text: string): { folder: string; text: string } | undefined {
+  const m = /^(solve\s+)?--in(?:\s+(?:"([^"]*)"|(\S+)))?(?:\s+([\s\S]*))?$/.exec(text)
+  return m ? { folder: m[2] ?? m[3] ?? '', text: `${m[4] ? m[1] ?? '' : ''}${m[4] ?? ''}` } : undefined
+}
 
 let ticks = 0
 let isPolling = false
@@ -87,13 +122,15 @@ async function run($: $, sub: string, rest: string): Promise<string> {
     case 'discard': case 'cancel': case 'diff': return perform($, sub, '', rest)
     case 'change': case 'say': case 'answer': {
       // The core prints these with the run's name in front, so that form has to work too.
-      const topic = (await getRuns($)).some(r => r.topic === first) ? first : ''
+      const runs = await getRuns($)
+      if (!runs.length && rest) return `There is no solve here to ${sub} yet. If this is a new problem: /swarm solve ${sub} ${rest}`
+      const topic = runs.some(r => r.topic === first) ? first : ''
       return perform($, sub, rest.slice(topic.length).trim(), topic)
     }
     case 'status': return printed($, ['status', '--host', 'claude'])
     case 'worker': return addWorker($, first, more.join(' ').trim())
     case 'stop': return stopWorker($, first)
-    default: return `There is no /swarm ${sub}. To have agents solve something: /swarm solve ${sub} ${rest}\n\n${HELP}`.trim()
+    default: return HELP
   }
 }
 
@@ -179,7 +216,7 @@ export const register: Register = (on, options) => {
     ctx.cwd = e.cwd
     // immediate: a plan may be waiting while Claude is in the middle of a turn.
     await $.command.register({
-      name: 'swarm', immediate: true, argumentHint: '<problem> | status | approve | apply | help',
+      name: 'swarm', immediate: true, argumentHint: '<problem> | --in <folder> | status | approve | apply | help',
       description: 'Have Claude, Antigravity and pi solve a problem together',
     })
     await $.command.register({
@@ -190,6 +227,10 @@ export const register: Register = (on, options) => {
       name: 'swarm-team', immediate: true, argumentHint: '[compose | list | use | save | doctor]',
       description: 'See, compose and check the swarm team',
     })
+    // A chosen project belongs to the session folder it was chosen from.
+    const { folder, from } = await getView($)
+    if (folder && from === e.cwd) ctx.cwd = folder
+    else if (folder) await setView($, { folder: '', from: '', held: '' })
     if ((await getView($)).isActive) startTimer($) // a reload keeps what the user switched on
     return next(e)
   })
@@ -200,15 +241,34 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'swarm' }, async ($, e) => {
-    const [, sub = '', rest = ''] = /^(\S*)\s*([\s\S]*)$/.exec(e.args.trim()) ?? []
+    const typed = e.args.trim()
+    const [word = ''] = typed.split(/\s+/)
     const isUser = e.origin.kind === 'composer' || e.origin.kind === 'bridge'
     // Reading is open to anyone; everything else spends money or changes files, so only the user may ask for it.
-    if (!isUser && !['', 'status', 'diff', 'help'].includes(sub)) {
-      return { text: `/swarm ${sub} must be typed by the user.`, isTextDisplayOnly: true }
+    if (!isUser && !['', 'status', 'diff', 'help'].includes(word)) {
+      return { text: `/swarm ${word} must be typed by the user.`, isTextDisplayOnly: true }
     }
-    const broken = await activate($)
-    if (broken && !NEEDS_NO_RUNS.includes(sub)) return { text: `${broken}\nCheck the setup: /swarm-team doctor`, isTextDisplayOnly: true }
-    return { text: await run($, sub, rest.trim()), isTextDisplayOnly: true }
+    const say = (text: string) => ({ text, isTextDisplayOnly: true as const })
+    let broken = await activate($)
+    const chosen = splitFolder(typed)
+    let where = ''
+    let text = typed
+    if (chosen) {
+      if (!chosen.folder) return say(`Now working in ${ctx.cwd}. To change that: /swarm --in <folder>`)
+      const wrong = await workIn($, chosen.folder)
+      if (wrong) return say(wrong)
+      broken = ''
+      where = `Working in ${ctx.cwd}.`
+      const { held } = await getView($)
+      text = chosen.text || (held && `solve ${held}`)
+      // Asking for something else drops the kept request, so it cannot start by surprise later.
+      if (chosen.text && held) await setView($, { held: '' })
+      if (!text) return say(`${where} Describe a problem with /swarm <problem>.`)
+    }
+    const { sub, rest, reply } = understand(text)
+    if (reply) return say(reply)
+    if (broken && !NEEDS_NO_RUNS.includes(sub)) return say(`${broken}\nCheck the setup: /swarm-team doctor`)
+    return say(`${where}\n${await run($, sub, rest.trim())}`.trim())
   })
 
   on('command.run', { command: 'swarm-board' }, async ($, e) => {

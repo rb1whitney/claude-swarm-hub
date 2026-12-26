@@ -13,6 +13,7 @@ tiny turn in an empty folder. The builder has to create a file there, so you see
 | `it already failed before the change` | Your tests fail on your last commit, before the agents did anything. The result is still shown. |
 | `It does not fit your current files` on apply | You changed the same lines since. Commit or stash, then apply again. Nothing was changed. |
 | `Files changed during review` | An agent edited while it was meant to read. Build again, or look at the diff yourself. |
+| `Agents need a project to work in` | You started Claude outside a project, for example in your home folder. Your request is kept: `/swarm --in <folder>` starts it there. |
 | A run seems stuck | `status` shows the step and how long it has taken. A turn stops after 15 minutes (`SWARM_TURN_SECONDS`). `cancel` stops it now. |
 | Uncommitted work is missing in the solve | A solve starts from your last commit. Commit first if the agents should see it. |
 | The board is in a synced folder | Set `AGENT_COMM_ROOT` to a local folder. Sync tools can lose or duplicate message files. |

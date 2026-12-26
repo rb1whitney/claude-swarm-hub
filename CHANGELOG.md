@@ -5,6 +5,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- `/swarm <problem>` works without `solve`. A mistyped command asks what you meant and starts nobody.
+- A solve started outside a project keeps your request; `/swarm --in <folder>` starts it there, without a restart.
+- `/swarm --repo <folder>`, once per repository, runs one solve across all of them.
 - Everything is printed inline. The pane, the line above the prompt and the browser dashboard are gone.
 - `/board` is now `/swarm-board`. Team, model, retro, lesson, stats and doctor commands moved from `/swarm` to
   `/swarm-team`; a bare `/swarm-team` lets you describe a team in plain English.
