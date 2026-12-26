@@ -214,7 +214,7 @@ def describe(state):
         roster = {r["name"]: r["state"] for r in comm.status(tdir, state["topic"])["roster"]}
     keys = ("topic", "title", "phase", "step", "started", "updated", "check", "plan", "plan_id", "objections",
             "worktree", "patch", "review", "check_exit", "check_before", "attempts", "files", "error", "host",
-            "questions", "dirty_base")
+            "questions", "dirty_base", "repos")
     info = {k: state.get(k) for k in keys}
     # Names of files and folders come from the repository and end up on every screen.
     info.update({k: comm._printable(info[k]) for k in ("title", "step", "check") if info[k]})
@@ -251,6 +251,22 @@ def slug(problem):
     return f"{'-'.join(words)[:24].strip('-')}-{datetime.now():%m%d-%H%M%S}"
 
 
+def _resolve_repos(where, repo_args):
+    """Resolve one or more repo paths into deduplicated repo root Paths."""
+    raw = [Path(r).expanduser() for r in (repo_args or [where])]
+    tops, seen = [], set()
+    for p in raw:
+        if not p.is_dir():
+            raise comm.CommError(f"Directory does not exist: {p}")
+        top = env.repo_top(p)
+        if top is None:
+            raise comm.CommError(f"{p} is not in a git repository. Solve builds in a git worktree, so it needs one.")
+        if top not in seen:
+            seen.add(top)
+            tops.append(top)
+    return tops
+
+
 def cmd_solve(args):
     problem = sys.stdin.read() if args.problem == ["-"] else " ".join(args.problem)
     if not problem.strip():
@@ -258,10 +274,8 @@ def cmd_solve(args):
     where = Path(args.cwd).expanduser()
     if not where.is_dir():
         raise comm.CommError(f"Directory does not exist: {where}")
-    top = env.repo_top(where)
-    if top is None:
-        raise comm.CommError(f"{where} is not in a git repository. Solve builds in a git worktree, so it needs one.")
-    run = start(problem.strip(), top, env.board_root(where), args)
+    tops = _resolve_repos(where, getattr(args, "repo", None))
+    run = start(problem.strip(), tops[0], env.board_root(where), args, extra_tops=tops[1:])
     return go(run, args)
 
 
@@ -280,17 +294,30 @@ def _create_worktree(top, worktree, topic, base):
 
 
 def ensure_worktree(run):
-    if run.s.get("worktree_made", True) and Path(run.s["worktree"]).is_dir():
-        return
-    _create_worktree(Path(run.s["repo"]), Path(run.s["worktree"]), run.topic, run.s["base"])
-    run.save(worktree_made=True)
+    changed = False
+    for entry in run.repos:
+        if entry.get("worktree_made", True) and Path(entry["worktree"]).is_dir():
+            continue
+        _create_worktree(Path(entry["repo"]), Path(entry["worktree"]), run.topic, entry["base"])
+        entry["worktree_made"] = True
+        changed = True
+    if changed:
+        extra = {"repos": run.repos} if run.multi else {}
+        run.save(worktree_made=True, **extra)
 
 
-def start(problem, top, root, args):
-    try:
-        base = env.git(top, "rev-parse", "HEAD").strip()
-    except comm.CommError:
-        raise comm.CommError(f"{top} has no commit yet. Make one first, so there is something to build on.") from None
+def start(problem, top, root, args, extra_tops=()):
+    all_tops = [top, *extra_tops]
+    multi = len(all_tops) > 1
+    bases = {}
+    for repo in all_tops:
+        try:
+            bases[repo] = env.git(repo, "rev-parse", "HEAD").strip()
+        except comm.CommError:
+            raise comm.CommError(
+                f"{repo} has no commit yet. Make one first, so there is something to build on."
+            ) from None
+    base = bases[top]
     if args.notify:
         comm._name(args.notify, "notify")
     # Ask only when interactive and no team is saved (or in demo). A saved regular team starts immediately.
@@ -305,33 +332,60 @@ def start(problem, top, root, args):
         backend.check(team)
     topic = args.topic or slug(problem)
     path, tdir = _path(topic), comm._topic_dir(root, topic)
-    worktree = top.parent / f"{top.name}-{topic}"
-    if path.exists() or worktree.exists() or (tdir.is_dir() and comm.messages(tdir)):
+    worktrees = {repo: repo.parent / f"{repo.name}-{topic}" for repo in all_tops}
+    worktree = worktrees[top]
+    if path.exists() or any(wt.exists() for wt in worktrees.values()) or (tdir.is_dir() and comm.messages(tdir)):
         raise comm.CommError(f"'{topic}' already exists; choose another --topic.")
-    check = None if args.no_check else args.check or env.find_check(top)
-    dirty = bool(flow.changed_files(top, "HEAD"))
+    checks = {repo: (None if args.no_check else (args.check if (args.check and not multi) else env.find_check(repo)))
+              for repo in all_tops}
+    check = checks[top]
+    dirties = {repo: bool(flow.changed_files(repo, "HEAD")) for repo in all_tops}
+    dirty = any(dirties.values())
     if dirty:
         print("Note: your uncommitted changes are not part of this; agents start from your last commit.",
               file=sys.stderr)
+    made = []
     worktree_made = False
     if not ask:
-        _create_worktree(top, worktree, topic, base)
+        try:
+            for repo in all_tops:
+                _create_worktree(repo, worktrees[repo], topic, bases[repo])
+                made.append((repo, worktrees[repo]))
+        except BaseException:
+            for repo, wt in reversed(made):
+                with contextlib.suppress(comm.CommError, OSError):
+                    if wt.is_dir():
+                        env.git(repo, "worktree", "remove", "--force", str(wt))
+                    env.git(repo, "branch", "-q", "-D", f"solve/{topic}")
+            raise
         worktree_made = True
         comm.lead(tdir, "claim", team[0]["name"])
     title = comm._printable(next(line for line in problem.splitlines() if line.strip()).strip(), 80)
     now = time.time()
-    run = flow.Flow({
+    state = {
         "topic": topic, "title": title, "root": str(root), "repo": str(top), "worktree": str(worktree), "base": base,
         "worktree_made": worktree_made, "dirty_base": dirty,
         "team": team, "backend": "omnigent" if args.omnigent else "cli", "check": check, "host": args.host,
         "notify": args.notify, "phase": "discussing", "step": "starting", "started": now, "updated": now,
         "problem": problem.rstrip(), "sessions": {}, "objections": {}, "noise": [], "turns": [],
         "demo": demo,
-    }, path, backend)
+    }
+    if multi:
+        state["repos"] = [{
+            "name": repo.name, "repo": str(repo), "worktree": str(worktrees[repo]), "base": bases[repo],
+            "worktree_made": worktree_made, "dirty_base": dirties[repo], "check": checks[repo],
+            "patch": None, "fingerprint": None, "files": [], "noise": [],
+        } for repo in all_tops]
+    run = flow.Flow(state, path, backend)
     if ask:
         run.s.update(phase="asking", step="waiting for you", choosing=teams, questions=ask)
     run.save()
-    run.post("swarm", "brief", f"PROBLEM\n{problem}\n\nCHECK: {check or 'none'}")
+    repo_lines = (
+        "\n\nREPOS\n" + "\n".join(f"- {r['name']}: {r['worktree']} (check: {r['check'] or 'none'})"
+                                  for r in state["repos"])
+        if multi else ""
+    )
+    run.post("swarm", "brief", f"PROBLEM\n{problem}{repo_lines}\n\nCHECK: {check or 'none'}")
     comm._atomic_write(comm._topic_dir(root, topic) / BRIEF, problem + "\n")
     if not args.background:
         who = "" if ask else f"Team:  {env.describe(team)}\n"
@@ -643,27 +697,66 @@ def cmd_apply(args):
     run = pick(args, ("done",), "finished")
     if run.s["phase"] != "done" or is_running(run.s):
         raise comm.CommError(f"'{run.topic}' is {LABELS[run.s['phase']]}; only a finished result can be applied.")
-    diff = run.diff()
-    if run.fingerprint(diff) != run.s["fingerprint"]:
-        reviewed, now = by_file(Path(run.s["patch"]).read_text(encoding="utf-8")), by_file(diff)
-        changed = sorted(f for f in reviewed.keys() | now.keys() if reviewed.get(f) != now.get(f))
-        if not args.anyway:
+    if not run.multi:
+        diff = run.diff()
+        if run.fingerprint(diff) != run.s["fingerprint"]:
+            reviewed, now = by_file(Path(run.s["patch"]).read_text(encoding="utf-8")), by_file(diff)
+            changed = sorted(f for f in reviewed.keys() | now.keys() if reviewed.get(f) != now.get(f))
+            if not args.anyway:
+                raise comm.CommError(
+                    f"Files changed after the review: {', '.join(changed)}. Nothing was applied. To have the change "
+                    f"checked and reviewed: {run.hint('change')} <what you changed>. To apply it as it is: "
+                    f"{run.hint('apply')} --anyway")
+            # The user chose to keep their own edits, so the stored patch must be what gets applied.
+            comm._atomic_write(Path(run.s["patch"]), diff)
+        r = subprocess.run(["git", "apply", "--whitespace=nowarn", run.s["patch"]], cwd=run.s["repo"],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
             raise comm.CommError(
-                f"Files changed after the review: {', '.join(changed)}. Nothing was applied. To have the change "
-                f"checked and reviewed: {run.hint('change')} <what you changed>. To apply it as it is: "
-                f"{run.hint('apply')} --anyway")
-        # The user chose to keep their own edits, so the stored patch must be what gets applied.
-        comm._atomic_write(Path(run.s["patch"]), diff)
-    r = subprocess.run(["git", "apply", "--whitespace=nowarn", run.s["patch"]], cwd=run.s["repo"],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        raise comm.CommError(
-            f"It does not fit your current files, so nothing was changed: {comm._printable(r.stderr.strip())}. "
-            f"Commit or stash what conflicts, or merge by hand from {run.s['worktree']}")
-    run.save(phase="applied", step="applied")
+                f"It does not fit your current files, so nothing was changed: {comm._printable(r.stderr.strip())}. "
+                f"Commit or stash what conflicts, or merge by hand from {run.s['worktree']}")
+        run.save(phase="applied", step="applied")
+        cleanup(run)
+        print(f"Applied to {run.s['repo']}, not committed: {', '.join(run.s['files'])}\n"
+              f"Undo: git -C {run.s['repo']} apply -R {run.s['patch']}")
+        return 0
+    # Multi-repo: validate fingerprints and `git apply --check` across ALL repos before applying ANY.
+    to_apply = []
+    for entry in run.repos:
+        r_diff = run._repo_diff(entry)
+        if not r_diff.strip():
+            continue
+        r_patch = Path(entry["patch"])
+        if run.fingerprint(r_diff) != entry.get("fingerprint"):
+            reviewed = by_file(r_patch.read_text(encoding="utf-8")) if r_patch.exists() else {}
+            now = by_file(r_diff)
+            changed = sorted(f for f in reviewed.keys() | now.keys() if reviewed.get(f) != now.get(f))
+            if not args.anyway:
+                raise comm.CommError(
+                    f"[{entry['name']}] Files changed after the review: {', '.join(changed)}. Nothing was applied. "
+                    f"To apply as is: {run.hint('apply')} --anyway")
+            comm._atomic_write(r_patch, r_diff)
+        chk = subprocess.run(["git", "apply", "--check", "--whitespace=nowarn", str(r_patch)],
+                             cwd=entry["repo"], capture_output=True, text=True)
+        if chk.returncode != 0:
+            raise comm.CommError(
+                f"[{entry['name']}] Does not fit your current files, so nothing was changed in any repo: "
+                f"{comm._printable(chk.stderr.strip())}. Merge by hand from {entry['worktree']}")
+        to_apply.append(entry)
+    applied_lines = []
+    for entry in to_apply:
+        r = subprocess.run(["git", "apply", "--whitespace=nowarn", entry["patch"]], cwd=entry["repo"],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise comm.CommError(
+                f"[{entry['name']}] Failed to apply: {comm._printable(r.stderr.strip())}.")
+        applied_lines.append(
+            f"Applied to {entry['repo']}, not committed: {', '.join(entry.get('files') or [])}\n"
+            f"Undo: git -C {entry['repo']} apply -R {entry['patch']}"
+        )
+    run.save(phase="applied", step="applied", repos=run.repos)
     cleanup(run)
-    print(f"Applied to {run.s['repo']}, not committed: {', '.join(run.s['files'])}\n"
-          f"Undo: git -C {run.s['repo']} apply -R {run.s['patch']}")
+    print("\n".join(applied_lines) if applied_lines else "No changes to apply.")
     return 0
 
 
@@ -674,13 +767,14 @@ def by_file(diff):
 
 
 def cleanup(run):
-    """Remove the worktree and branch this tool made. The patch, the plan and the board stay."""
-    if not run.s.get("worktree_made", True):
-        return
-    if Path(run.s["worktree"]).is_dir():
-        env.git(run.s["repo"], "worktree", "remove", "--force", run.s["worktree"])
-    with contextlib.suppress(comm.CommError):
-        env.git(run.s["repo"], "branch", "-q", "-D", f"solve/{run.topic}")
+    """Remove every worktree and branch this tool made. Patches, the plan and the board stay."""
+    for entry in run.repos:
+        if not entry.get("worktree_made", True):
+            continue
+        if Path(entry["worktree"]).is_dir():
+            env.git(entry["repo"], "worktree", "remove", "--force", entry["worktree"])
+        with contextlib.suppress(comm.CommError):
+            env.git(entry["repo"], "branch", "-q", "-D", f"solve/{run.topic}")
 
 
 def cmd_discard(args):
@@ -713,7 +807,7 @@ def cmd_status(args):
         active = [s for s in all_runs if s["phase"] not in ("applied", "discarded")]
         closed = [s for s in all_runs if s["phase"] in ("applied", "discarded")]
         found = (active + closed)[:20]
-    if args.json:
+    if getattr(args, "json", False):
         print(json.dumps({"version": VERSION, "root": str(root), "start": START,
                           "runs": [describe(s) for s in found]}))
         return 0
@@ -990,6 +1084,8 @@ def parser():
 
     p = starts(add("solve", cmd_solve, "discuss a problem and come back with a plan"))
     p.add_argument("problem", nargs="*", help="what to solve; '-' reads it from stdin")
+    p.add_argument("--repo", action="append", metavar="PATH",
+                   help="additional or target repository path (repeatable; each gets its own <repo>-<topic> worktree)")
     p.add_argument("--check", help="command that must pass (default: the project's own tests)")
     p.add_argument("--no-check", action="store_true", help="do not run any test command")
     starts(add("demo", cmd_demo, "see a whole run on a throwaway project"))
