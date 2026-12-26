@@ -29,9 +29,6 @@ logins. Knowing what that means helps you decide what to give it.
   pi and agy only take it as an argument, which other accounts on the same computer may see while the turn runs.
 - **The board is plain text on your disk**, in `.agent/comm` of the repository (ignored by git). Do not paste secrets into
   a problem or a remark.
-- **The dashboard listens on this machine only.** It binds to `127.0.0.1`, answers only requests carrying the random
-  key in the address it prints, and refuses requests that name another host or come from another site. That keeps web
-  pages you visit from reading the board or pressing its buttons. Its address is kept in a file only you can read, and
-  it stops with `dashboard --stop`. Anyone who has the full address can act as you, so do not share it.
+- **Nothing listens on the network.** The plugin prints inline and starts no server.
 - **Signing is optional.** `python3 core/swarm.py sign` makes a key so that only this machine can post. It keeps out
   other computers, for example one that syncs the folder. It does not keep apart programs running under your account.

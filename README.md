@@ -1,12 +1,11 @@
 # Swarm Bridge for Claude Code
 
 **Give one problem to Claude, pi, Antigravity and Codex together.** They agree on a plan, you approve it, one builds it in a
-separate worktree, another reviews it, and you apply the tested diff. All of it happens in a pane next to your chat.
+separate worktree, another reviews it, and you apply the tested diff. All of it happens inline in your chat: no side
+panes, no fullscreen screens, no other windows.
 
 [![ci](https://github.com/rb1whitney/claude-swarm-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/rb1whitney/claude-swarm-bridge/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-
-![The swarm pane in Claude Code, showing a plan from three agents with Build it and Drop it buttons](assets/plan.png)
 
 ## Why
 
@@ -32,9 +31,9 @@ It is tested on Linux with every change. macOS likely works too: it ran on a Mac
 ```
 
 This makes a throwaway project with one bug and asks which of your agents should fix it. Type `/swarm answer 1` to use
-only Claude, or pick another team. The agents use your own accounts. The pane opens and shows who is working. After
-about a minute the plan arrives with **Build it** and **Drop it**. Build it, and a minute later you see the result and
-**See the diff**. Nothing in your own repository is involved.
+only Claude, or pick another team. The agents use your own accounts. `/swarm status` shows who is working. After about
+a minute a toast says the plan is ready; read it with `/swarm-board`, then `/swarm approve`. A minute later
+`/swarm diff` shows the result. Nothing in your own repository is involved.
 
 Then, on your own code:
 
@@ -44,8 +43,9 @@ Then, on your own code:
 
 The first solve shows your agents and asks who should work on it. Type a number, or `none` for no swarm.
 
-To choose for every solve, `/swarm capabilities` lists the models each agent offers, and `/swarm team claude:opus,pi,agy` sets the lead,
-the builder and the reviewer.
+To choose for every solve, type `/swarm-team`. It shows your team, the presets and the installed models. Pick a preset or
+describe a team in plain English, and Claude saves it. `/swarm-team claude:opus,pi,agy` sets the lead, the builder and
+the reviewer directly.
 
 Next, fix a real bug: **[the usage guide](docs/usage.md)** walks through eight workflows on a small practice project, from a
 bug fix to several runs at once.
@@ -54,17 +54,14 @@ bug fix to several runs at once.
 
 | Where | What |
 | --- | --- |
-| The pane | Who is working, the plan or the result, and buttons for your next step. Tabs: Overview, Discussion, Diff. |
-| Above the prompt | One line with the current step. When a plan or result is ready it says so, with **Open** and **Hide**. |
-| A toast | When it is your turn. The pane opens by itself, and showing it costs no model turn. |
-
-![The Diff tab of the swarm pane, showing the one-line fix](assets/diff.png)
+| Your scrollback | What each command prints: status, the board, the diff. |
+| A toast | When it is your turn. It costs no model turn. |
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `/swarm` | Open the pane |
+| `/swarm` or `/swarm help` | List the commands |
 | `/swarm solve <problem>` | Agents discuss it and bring you a plan |
 | `/swarm demo` | Watch a whole run on a throwaway project |
 | `/swarm approve` | Build the plan |
@@ -72,28 +69,28 @@ bug fix to several runs at once.
 | `/swarm say <remark>` | Tell working agents something; they read it on their next turn |
 | `/swarm diff` | Look at the result |
 | `/swarm apply` | Put the result in your files, uncommitted |
-| `/swarm discard` | Drop the run, its worktree and its branch |
+| `/swarm discard` | Drop the run, its worktree and its branch; type it twice |
 | `/swarm cancel` | Stop working agents |
 | `/swarm status` | Every solve in this repository |
-| `/swarm team [a,b,c\|auto]` | Show or set who leads, builds and reviews |
-| `/swarm capabilities [agent]` | List the models each installed agent offers |
 | `/swarm answer <text>` | Say who should work on it, or answer what the agents asked |
-| `/swarm retro` | What the team has learned, and the lessons it suggests |
-| `/swarm learn` | Keep a suggested lesson; every agent follows it from then on |
-| `/swarm stats [--here]` | How each agent has done so far: turns, time, failures, reviews |
-| `/swarm doctor` | Check the setup |
 | `/swarm worker <name> <job>` | Start a Claude worker that reports back on the board; `/swarm stop <name>` ends it |
-| `/swarm dashboard [--stop]` | The same view in your browser, on this machine only |
-| `/board [topic]` | Read what the agents wrote |
-| `/board <topic> say <text>` | Post on a plain board topic as you; `reply <id> <text>` answers one post |
+| `/swarm-board [#\|topic]` | List the board, or read one topic |
+| `/swarm-board diff`, `/swarm-board say <message>` | See a diff; post as you |
+| `/swarm-team` or `/swarm-team compose` | Current team, presets and models; describe a team and Claude saves it |
+| `/swarm-team use\|set\|save\|delete\|auto\|list` | Manage saved teams |
+| `/swarm-team capabilities [agent]` | List the models each installed agent offers |
+| `/swarm-team retro` | What the team has learned, and the lessons it suggests |
+| `/swarm-team learn` | Keep a suggested lesson; every agent follows it from then on |
+| `/swarm-team stats [--here]` | How each agent has done so far: turns, time, failures, reviews |
+| `/swarm-team doctor` | Check the setup |
+
+With more than one unfinished solve, name the one you mean: `/swarm approve <name>`. Nothing is picked for you.
 
 `solve` takes options before the problem: `--team claude:haiku,pi,agy`, `--check "npm test"`, `--no-check`, `--omnigent`.
 
 Only you can run the commands that start agents or change files. When Claude itself tries `/swarm solve`, `approve` or
-`apply`, it is told to ask you. Claude may still read status, plans and discussions, and suggest `/swarm` when it fits.
-
-The pane draws the buttons each run offers right now, with their keys. A button that is not possible yet says why
-when you press it. On a plain board topic each post has Reply, which fills the prompt for you to finish, and Seen.
+`apply`, it is told to ask you. Claude may still read status, plans and discussions, save a team you described, and
+suggest `/swarm` when it fits.
 
 ## How it works
 
@@ -123,7 +120,7 @@ long sessions, for example `claude:haiku,pi,agy:gemini-helium-medium`.
 
 ## Troubleshooting
 
-`/swarm doctor` checks everything and says what to fix. `/swarm doctor --live` also gives each agent of
+`/swarm-team doctor` checks everything and says what to fix. `/swarm-team doctor --live` also gives each agent of
 your team one tiny turn, to see that it is logged in and that the builder may edit files.
 More in [docs/troubleshooting.md](docs/troubleshooting.md).
 

@@ -1,4 +1,4 @@
-/** Something the user can do now. The core decides; the pane only draws it. */
+/** Something the user can do now. The core decides. */
 export type Action = {
   id: string
   label: string
@@ -30,20 +30,9 @@ export type Run = {
   requirements: { met: boolean; text: string }[]
   brief: string | null
 }
-/** A board topic, solve or plain thread, as `core/swarm.py board --json` lists it. */
-export type Topic = {
-  topic: string
-  is_run: boolean
-  posts: number
-  untrusted: number
-  last: string | null
-  lead: string | null
-  roster: { name: string; state: string }[]
-}
 export type Post = { id: string; ts: string; from: string; to: string[]; type: string; body: string }
 export type Worker = { name: string; agentId: string; brief: string; isStopped: boolean }
-export type Tab = 'overview' | 'talk' | 'diff'
-export type View = { topic: string; tab: Tab; isActive: boolean }
+export type View = { isActive: boolean; pendingDiscard: string }
 
 declare module 'claude-code' {
   interface PluginState {
@@ -51,12 +40,8 @@ declare module 'claude-code' {
       view: Shaped<View>
       runs: Shaped<Run[]>
       start: Shaped<Action[]>
-      topics: Shaped<Topic[]>
-      posts: Shaped<Post[]>
       workers: Shaped<Worker[]>
       seen: Shaped<string[]>
-      diff: string
-      error: string
     }
   }
 }

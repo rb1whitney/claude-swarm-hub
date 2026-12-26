@@ -151,16 +151,6 @@ def resolve_team_spec(text):
     return presets.get(text.strip().lower(), text)
 
 
-def watch_window_enabled():
-    return bool(read_config().get("watch_window", False))
-
-
-def set_watch_window(enabled):
-    data = read_config()
-    data["watch_window"] = bool(enabled)
-    write_config(data)
-
-
 def installed():
     return [k for k in KINDS if shutil.which(k)]
 

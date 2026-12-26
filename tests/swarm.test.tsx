@@ -14,20 +14,21 @@ const RUN = {
 const PLANNED = { ...RUN, phase: 'planned', label: 'plan ready', is_running: false, step: 'waiting for you',
   plan: '**Goal:** keep the session', objections: { 'agy-reviewer': 'OBJECT the cookie is shared' }, actions: ACTIONS.planned }
 const DONE = { ...PLANNED, phase: 'done', label: 'result ready', ready: true, objections: {},
-  summary: 'READY: The login page logs people out\n- Check: passed\n- Keep it: /swarm apply fix-login-1', actions: ACTIONS.done,
-  requirements: [{ met: true, text: '"logs people out" (auth.ts:12)' }] }
+  summary: 'READY: The login page logs people out', actions: ACTIONS.done }
 const STOPPED = { ...PLANNED, phase: 'cancelled', label: 'cancelled', plan: null, actions: ACTIONS.stopped }
+const ASKING = { ...PLANNED, phase: 'asking', label: 'waiting for your answer', plan: null, objections: {},
+  actions: [{ id: 'answer', label: 'Answer', key: 'r', primary: true, user_only: true, enabled: true, reason: null, note: null, input: 'Who?' }] }
 
 type Reply = { exitCode?: number; stdout?: string; stderr?: string }
 type Post = { id: string; ts: string; from: string; to: string[]; type: string; body: string }
 
-async function start($: any, on: On, first: object[] = [], reply: (argv: string[]) => Reply | undefined = () => undefined, topics: object[] = []) {
+async function start($: any, on: On, first: object[] = [], reply: (argv: string[]) => Reply | undefined = () => undefined) {
   const seen = {
     runs: first, calls: [] as string[][], stdins: [] as string[], toasts: [] as string[], sends: [] as any[],
-    prompts: [] as string[], spawns: [] as any[], opened: 0, focused: [] as boolean[], posts: [] as Post[], commands: [] as any[],
+    prompts: [] as string[], spawns: [] as any[], opened: 0, posts: [] as Post[], commands: [] as any[],
   }
   on('command.register', (_, e) => { seen.commands.push([e.name, e.immediate]); return { value: { command: e.name } } })
-  on('ui.open', (_, e) => { seen.opened += 1; seen.focused.push(Boolean(e.focus)); return { value: { isPlaced: true } } })
+  on('ui.open', () => { seen.opened += 1; return { value: { isPlaced: true } } })
   on('ui.toast', (_, e) => { seen.toasts.push(e.text); return { value: undefined } })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('process.run', (_, e) => {
@@ -37,8 +38,9 @@ async function start($: any, on: On, first: object[] = [], reply: (argv: string[
     const own = reply(argv)
     let stdout = ''
     if (argv[1] === 'status') stdout = argv.includes('--json') ? JSON.stringify({ root: '/repo/.agent/comm', start: ACTIONS.start, runs: seen.runs }) : 'status text'
-    if (argv[1] === 'board') stdout = JSON.stringify(argv[2] === '--json' ? topics : seen.posts)
+    if (argv[1] === 'board') stdout = JSON.stringify(seen.posts)
     if (argv.includes('--background')) stdout = 'topic=fix-login-1\n'
+    if (argv[0]?.endsWith('render.py')) stdout = 'drawn'
     return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...own } }
   })
   on('agent.spawn', (_, e) => { seen.spawns.push(e); return { model: 'test', agentId: `a${seen.spawns.length}` } })
@@ -46,31 +48,26 @@ async function start($: any, on: On, first: object[] = [], reply: (argv: string[
   on('prompt.submit', (_, e) => { seen.prompts.push(e.text); return { text: e.text } as never })
   const clock = mock.clock(on)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  const cmd = (args: string, origin: unknown = { kind: 'composer' }) =>
-    $.command.run({ command: 'swarm', args, origin, presentation: 'inline' }).then((r: any) => r.text as string)
-  const pane = (surface = 'terminal') => $.ui.mount({
-    plugin: 'swarm-bridge', surface, component: 'Pane', requestId: 'swarm',
-    props: { title: 'Swarm', isFocused: false, bodyColumns: 100, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
-  })
+  const call = (command: string) => (args: string, kind: 'composer' | 'model' = 'composer') =>
+    $.command.run({ command, args, origin: { kind }, presentation: 'inline' }) as Promise<{ text: string; isTextDisplayOnly: boolean }>
+  const cmd = (args: string, kind: 'composer' | 'model' = 'composer') => call('swarm')(args, kind).then(r => r.text)
   const ran = (name: string) => seen.calls.filter(c => c[1] === name)
-  return { seen, clock, cmd, pane, ran }
+  // What render.py was asked to draw, without the command names that always lead.
+  const drawn = () => seen.calls.filter(c => c[0]?.endsWith('render.py')).map(c => c.slice(7))
+  return { seen, clock, cmd, board: call('swarm-board'), team: call('swarm-team'), ran, drawn }
 }
 
 test('nothing runs until the user uses a command', async ($, on) => {
   const { seen, clock } = await start($, on, [RUN])
   await clock.advance(60_000)
   expect(seen.calls.length).toBe(0)
-  expect(seen.commands).toEqual([['swarm', true], ['board', true]])
+  expect(seen.commands).toEqual([['swarm', true], ['swarm-board', true], ['swarm-team', true]])
 })
 
-test('the first look explains itself and offers a safe try', async ($, on) => {
-  const { seen, cmd, pane } = await start($, on)
-  expect(await cmd('')).toMatch(/pane open/)
-  const ui = await pane()
-  expect((await ui.find({ type: 'Text', text: /One problem, several agents/ }))).toBeTruthy()
-  await ui.press({ key: 'demo' })
-  expect(seen.calls.some(c => c[1] === 'demo' && c.includes('--background'))).toBe(true)
-  await ui.unmount()
+test('a bare /swarm explains itself', async ($, on) => {
+  const { cmd } = await start($, on)
+  expect(await cmd('')).toMatch(/swarm demo[\s\S]*swarm-board[\s\S]*swarm-team/)
+  expect(await cmd('retro')).toMatch(/now \/swarm-team retro/)
 })
 
 test('solve sends the problem over stdin and its options as arguments', async ($, on) => {
@@ -89,107 +86,67 @@ test('the configured team is used', { options: { team: 'pi,claude:haiku' } }, as
   expect(ran('solve')[0]).toContain('pi,claude:haiku')
 })
 
-test('a finished plan opens by itself, and its buttons act', async ($, on) => {
-  const { seen, clock, cmd, pane, ran } = await start($, on, [RUN])
+test('a finished plan is announced and nothing takes the screen', async ($, on) => {
+  const { seen, clock, cmd } = await start($, on, [RUN])
   await cmd('solve it')
-  const before = seen.opened
   seen.runs = [PLANNED]
   await clock.advance(3000)
   expect(seen.toasts[0]).toMatch(/plan ready: The login page/)
-  expect(seen.opened).toBe(before + 1)
-  expect(seen.focused.at(-1)).toBe(true) // its keys work at once; the surface grants it only over an empty prompt
-  expect(seen.focused[0]).toBe(false) // a command the user typed leaves the keys where they are
-  expect(seen.prompts.length).toBe(0) // showing a plan costs the user no model turn
-
-  for (const surface of ['terminal', 'desktop'] as const) {
-    const ui = await pane(surface)
-    expect(await ui.find({ type: 'Markdown', text: /keep the session/ })).toBeTruthy()
-    expect(await ui.find({ type: 'Text', text: /Still objects, agy-reviewer: the cookie is shared/ })).toBeTruthy()
-    expect(await ui.find({ type: 'Text', text: /tested with: npm test/ })).toBeTruthy()
-    await ui.unmount()
-  }
-  const ui = await pane()
-  await ui.press({ key: 'approve' })
-  expect(ran('approve')[0]).toContain('fix-login-1')
-  await ui.input({ key: 'change', text: 'keep the name' })
-  expect(seen.stdins.at(seen.calls.findIndex(c => c[1] === 'change'))).toBe('keep the name')
-  await ui.unmount()
+  expect(seen.opened).toBe(0)
+  expect(seen.prompts.length).toBe(0)
 })
 
-test('another run that finishes does not take the pane', async ($, on) => {
-  const other = { ...RUN, topic: 'other-2', title: 'Another problem' }
-  const { seen, clock, cmd, pane } = await start($, on, [PLANNED, other])
-  await cmd('') // the pane shows the newest, fix-login-1, and stays on it
-  const before = seen.opened
-  seen.runs = [{ ...PLANNED, topic: 'other-2', title: 'Another problem' }, PLANNED]
-  await clock.advance(3000)
-  expect(seen.toasts.at(-1)).toMatch(/plan ready: Another problem/)
-  expect(seen.opened).toBe(before)
-  const ui = await pane()
-  await ui.press({ key: 'approve' })
-  expect(seen.calls.find(c => c[1] === 'approve')).toContain('fix-login-1')
-  await ui.unmount()
+test('with more than one unfinished solve, none is picked for the user', async ($, on) => {
+  const { cmd, ran } = await start($, on, [PLANNED, { ...PLANNED, topic: 'other-2' }])
+  expect(await cmd('approve')).toMatch(/Which one\? Name it: fix-login-1, other-2/)
+  expect(await cmd('discard')).toMatch(/Which one/)
+  expect(ran('approve').length + ran('discard').length).toBe(0)
+  await cmd('approve other-2')
+  expect(ran('approve')[0]).toContain('other-2')
 })
 
-test('a result shows its diff and can be applied', async ($, on) => {
-  const patch = 'diff --git a/x.js b/x.js\n--- a/x.js\n+++ b/x.js\n@@ -1,1 +1,1 @@\n-a\n+b\n'
-  const { cmd, pane, ran } = await start($, on, [DONE],
-    argv => (argv[1] === 'diff' ? { stdout: patch } : argv[1] === 'apply' ? { stdout: 'Applied to /repo' } : undefined))
-  await cmd('')
-  const ui = await pane()
-  expect(await ui.find({ type: 'Text', text: /READY/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /Keep it/ })).toBeFalsy() // the buttons say it already
-  await ui.press({ key: 'diff' })
-  expect(await ui.find({ type: 'Code' })).toBeTruthy()
-  await ui.unmount()
+test('discard takes the same command twice, with nothing in between', async ($, on) => {
+  const { cmd, ran } = await start($, on, [PLANNED])
+  expect(await cmd('discard')).toMatch(/To confirm: \/swarm discard fix-login-1/)
+  await cmd('status')
+  expect(await cmd('discard')).toMatch(/To confirm/)
+  expect(ran('discard').length).toBe(0)
+  await cmd('discard fix-login-1')
+  expect(ran('discard').length).toBe(1)
+})
+
+test('a result shows its diff inline and can be applied', async ($, on) => {
+  const { cmd, ran, drawn } = await start($, on, [DONE], argv => (argv[1] === 'apply' ? { stdout: 'Applied to /repo' } : undefined))
+  expect(await cmd('diff', 'model')).toBe('drawn')
+  expect(drawn()).toEqual([['board', 'fix-login-1', 'diff']])
   expect(await cmd('apply')).toBe('Applied to /repo')
   expect(ran('apply').length).toBe(1)
 })
 
-test('questions are answered in the pane, and a suggested lesson can be kept', async ($, on) => {
-  const [asking, learned] = [[{"id": "answer", "label": "Answer", "key": "r", "primary": true, "user_only": true, "enabled": true, "reason": null, "note": null, "input": "What should they know?"}, {"id": "discard", "label": "Drop it", "key": "x", "primary": false, "user_only": true, "enabled": true, "reason": null, "note": null, "input": null}], [{"id": "apply", "label": "Apply to my files", "key": "a", "primary": false, "user_only": true, "enabled": true, "reason": null, "note": "the tests or the review did not pass; look at the diff first", "input": null}, {"id": "diff", "label": "See the diff", "key": "d", "primary": false, "user_only": false, "enabled": true, "reason": null, "note": null, "input": null}, {"id": "change", "label": "Change it", "key": "c", "primary": false, "user_only": true, "enabled": true, "reason": null, "note": null, "input": "What should be different?"}, {"id": "learn", "label": "Keep the lesson", "key": "l", "primary": false, "user_only": true, "enabled": true, "reason": null, "note": "Blameless retro suggests, for the reviewer: Do not reject what you cannot check.", "input": null}, {"id": "discard", "label": "Drop it", "key": "x", "primary": false, "user_only": true, "enabled": true, "reason": null, "note": null, "input": null}]]
-  const waiting = { ...PLANNED, phase: 'asking', label: 'waiting for your answer', plan: null, objections: {},
-    summary: 'The agents want to know:\n- Keep the old name?', actions: asking }
-  const first = await start($, on, [waiting])
-  await first.cmd('')
-  const ui = await first.pane()
-  expect(await ui.find({ type: 'Text', text: /Keep the old name/ })).toBeTruthy()
-  await ui.unmount()
-  expect(await first.cmd('answer')).toMatch(/What should they know/)
-  await first.cmd('answer keep it')
-  expect(first.ran('answer').length).toBe(1)
-  expect(learned.find((a: { id: string }) => a.id === 'learn')!.note).toMatch(/Do not reject/)
-})
-
 test('a solve without a team shows the question instead of a promise', async ($, on) => {
-  const asking = { ...PLANNED, topic: 'fix-1', phase: 'asking', label: 'waiting for your answer', plan: null, objections: {},
-    summary: 'Who should work on this?\n1. claude: claude only', actions: [] }
+  const asking = { ...ASKING, topic: 'fix-1', summary: 'Who should work on this?\n1. claude: claude only' }
   const { cmd } = await start($, on, [asking], argv => (argv[1] === 'solve' ? { stdout: 'topic=fix-1' } : undefined))
-  expect(await cmd('solve it is broken')).toMatch(/Who should work on this[\s\S]*swarm answer <number or team>/)
+  expect(await cmd('solve it is broken')).toMatch(/Who should work on this[\s\S]*swarm answer fix-1 <number or team>/)
 })
 
 test('the name of the run may come first, as status prints it', async ($, on) => {
-  const asking = { ...PLANNED, phase: 'asking', label: 'waiting for your answer', plan: null, objections: {},
-    actions: [{ id: 'answer', label: 'Answer', key: 'r', primary: true, user_only: true, enabled: true, reason: null, note: null, input: 'Who?' }] }
-  const { cmd, ran } = await start($, on, [{ ...asking, topic: 'newer-1' }, { ...asking, topic: 'older-1' }], argv => (argv[1] === 'answer' ? { stdout: '' } : undefined))
+  const { cmd, ran } = await start($, on, [{ ...ASKING, topic: 'newer-1' }, { ...ASKING, topic: 'older-1' }], argv => (argv[1] === 'answer' ? { stdout: '' } : undefined))
   await cmd('answer older-1 3')
   expect(JSON.stringify(ran('answer')[0])).toMatch(/older-1/)
   expect(await cmd('answer older-1')).toMatch(/Add it after the command/)
 })
 
 test('a demo without a team says where to choose one', async ($, on) => {
-  const asking = { ...PLANNED, topic: 'demo-1', phase: 'asking', label: 'waiting for your answer', plan: null, objections: {}, actions: [] }
-  const { cmd } = await start($, on, [asking], argv => (argv[1] === 'demo' ? { stdout: 'topic=demo-1' } : undefined))
-  expect(await cmd('demo')).toMatch(/Who should work on it[\s\S]*swarm answer <number or team>/)
+  const { cmd } = await start($, on, [{ ...ASKING, topic: 'demo-1', actions: [] }], argv => (argv[1] === 'demo' ? { stdout: 'topic=demo-1' } : undefined))
+  expect(await cmd('demo')).toMatch(/swarm answer demo-1 <number or team>/)
 })
 
 test('one agent instead of a swarm puts the request in the prompt and does not send it', async ($, on) => {
-  const asking = { ...PLANNED, phase: 'asking', label: 'waiting for your answer', plan: null, objections: {}, brief: 'it is broken',
-    summary: 'Who should work on this?', actions: [{ id: 'answer', label: 'Answer', key: 'r', primary: true, user_only: true, enabled: true, reason: null, note: null, input: 'What should they know?' }] }
   const filled: string[] = []
   let isFilled = true
   on('prompt.fill', (_, e) => { filled.push(e.text); return { isFilled } as never })
-  const { cmd, seen } = await start($, on, [asking], argv => (argv[1] === 'answer' ? { stdout: 'No swarm: nobody was started.\n\nit is broken' } : undefined))
+  const { cmd, seen } = await start($, on, [{ ...ASKING, brief: 'it is broken' }],
+    argv => (argv[1] === 'answer' ? { stdout: 'No swarm: nobody was started.\n\nit is broken' } : undefined))
   expect(await cmd('answer 1')).toMatch(/press Enter to give it to Claude/)
   expect(filled).toEqual(['it is broken'])
   isFilled = false
@@ -199,11 +156,11 @@ test('one agent instead of a swarm puts the request in the prompt and does not s
 
 test('only the user can spend money or change files', async ($, on) => {
   const { cmd, ran } = await start($, on, [PLANNED])
-  for (const args of ['solve x', 'demo', 'approve', 'apply', 'discard', 'change x', 'say x', 'answer x', 'learn', 'cancel', 'team pi,agy', 'worker a b', 'stop a']) {
-    expect(await cmd(args, { kind: 'model' })).toMatch(/must be typed by the user/)
+  for (const args of ['solve x', 'demo', 'approve', 'apply', 'discard', 'change x', 'say x', 'answer x', 'cancel', 'worker a b', 'stop a']) {
+    expect(await cmd(args, 'model')).toMatch(/must be typed by the user/)
   }
   expect(ran('approve').length + ran('apply').length + ran('solve').length).toBe(0)
-  expect(await cmd('status', { kind: 'model' })).toBe('status text')
+  expect(await cmd('status', 'model')).toBe('status text')
 })
 
 test('what goes wrong is said in one line', async ($, on) => {
@@ -213,33 +170,9 @@ test('what goes wrong is said in one line', async ($, on) => {
   expect(await cmd('fix the login')).toMatch(/\/swarm solve fix the login/)
 })
 
-test('a missing python is explained in the pane', async ($, on) => {
-  const { cmd, pane } = await start($, on, [], () => ({ exitCode: 1, stderr: 'swarm: Cannot read swarm.json' }))
-  await cmd('')
-  const ui = await pane()
-  expect(await ui.find({ type: 'Text', text: /Cannot read swarm.json/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /swarm doctor/ })).toBeTruthy()
-  await ui.unmount()
-})
-
-test('agent text cannot send escape sequences to the terminal', async ($, on) => {
-  const { seen, pane } = await start($, on, [DONE])
-  seen.posts = [{ id: '001-pi', ts: '2026-01-01T10:00:00Z', from: 'pi', to: ['claude'], type: 'reply', body: 'hi\u001b]52;c;Zm9v\u0007' }]
-  await $.command.run({ command: 'board', args: '', origin: { kind: 'composer' }, presentation: 'inline' } as never)
-  const ui = await pane()
-  const row = await ui.find({ type: 'Markdown', text: /hi/ })
-  expect(JSON.stringify(row)).not.toMatch(/\\u001b|\\u0007/)
-  await ui.unmount()
-})
-
-test('the line above the prompt follows the run and can be hidden', async ($, on) => {
-  const { cmd } = await start($, on, [PLANNED])
-  const band = () => $.ui.render({ component: 'AbovePrompt', requestId: 'b', props: { hasSurvey: false }, surface: 'terminal' } as never)
-  expect(JSON.stringify(await band()) ?? '').not.toMatch(/plan ready/)
-  await cmd('status')
-  expect(JSON.stringify(await band())).toMatch(/plan ready/)
-  await $.ui.press({ plugin: 'swarm-bridge', key: 'hide' } as never)
-  expect(JSON.stringify(await band()) ?? '').not.toMatch(/plan ready/)
+test('a status that cannot be read is said, with where to look', async ($, on) => {
+  const { cmd } = await start($, on, [], () => ({ exitCode: 1, stderr: 'swarm: Cannot read swarm.json' }))
+  expect(await cmd('approve')).toMatch(/Cannot read swarm.json[\s\S]*swarm-team doctor/)
 })
 
 test('a worker is briefed, woken by its messages, and its reports wake this session once', { options: { maxWorkers: 1 } }, async ($, on) => {
@@ -268,60 +201,79 @@ test('a worker is briefed, woken by its messages, and its reports wake this sess
   expect(await cmd('stop tester')).toMatch(/No worker is active/)
 })
 
-test('the buttons are the core\'s actions, and one not possible now says why', async ($, on) => {
-  const { seen, cmd, pane, ran } = await start($, on, [STOPPED])
-  await cmd('')
-  const ui = await pane()
-  expect(await ui.find({ type: 'Button', label: /Build again \(there is no plan yet\)/ })).toBeTruthy()
-  await ui.press({ key: 'approve' })
-  expect(seen.toasts.at(-1)).toBe('Not now: there is no plan yet.')
-  expect(ran('approve').length).toBe(0)
-  await ui.unmount()
+test('an action not possible now says why', async ($, on) => {
+  const { cmd, ran } = await start($, on, [STOPPED])
   expect(await cmd('approve')).toBe('Not now: there is no plan yet.')
   expect(await cmd('apply')).toMatch(/apply is not possible now/)
   expect(await cmd('approve nope')).toMatch(/no solve named 'nope'/)
+  expect(ran('approve').length).toBe(0)
 })
 
-test('a result that did not pass says so, and lists what the request asked for', async ($, on) => {
-  const shaky = { ...DONE, ready: false, actions: ACTIONS.done.map((a: any) => (a.id === 'apply'
-    ? { ...a, primary: false, note: 'the tests or the review did not pass; look at the diff first' } : a)) }
-  const { cmd, pane } = await start($, on, [shaky])
-  await cmd('')
-  const ui = await pane()
-  expect(await ui.find({ type: 'Text', text: /did not pass; look at the diff first/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /logs people out" \(auth\.ts:12\)/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /word for word/ })).toBeTruthy()
-  await ui.unmount()
+test('the board is drawn inline for list, detail, diff and say', async ($, on) => {
+  const { seen, board, drawn } = await start($, on, [DONE],
+    argv => (argv[1] === 'board' ? { stdout: JSON.stringify([{ topic: 'chat' }]) } : undefined))
+  for (const args of ['', '#2', 'chat diff', 'diff chat', 'diff', 'say  two  spaces', '#2 say hi there']) {
+    expect((await board(args)).isTextDisplayOnly).toBe(true)
+  }
+  expect(drawn()).toEqual([['board'], ['board', '2'], ['board', 'chat', 'diff'], ['board', 'chat', 'diff'],
+    ['board', 'fix-login-1', 'diff'], ['board', 'chat', 'say', 'two  spaces'], ['board', '2', 'say', 'hi there']])
+  expect(seen.opened).toBe(0)
 })
 
-test('plain board topics are listed, and the user can answer and mark posts as seen', async ($, on) => {
-  const chat = { topic: 'chat', is_run: false, posts: 2, untrusted: 0, last: '2026-01-01T10:00:00Z', lead: 'pi', roster: [] }
-  const { seen, cmd, pane } = await start($, on, [], undefined, [chat])
-  seen.posts = [{ id: '002-pi', ts: '2026-01-01T10:00:00Z', from: 'pi', to: ['all'], type: 'reply', body: 'done?' }]
-  await cmd('')
-  let ui = await pane()
-  await ui.press({ key: 'topic-chat' })
-  await ui.unmount()
-  ui = await pane()
-  await ui.press({ key: 'ack-002-pi' })
-  const posted = seen.calls.filter(c => c[0]?.endsWith('comm.py') && c.includes('post'))
-  expect(posted[0]).toEqual(expect.arrayContaining(['--from', 'human', '--type', 'ack', '--reply-to', '002-pi']))
-  await ui.input({ key: 'post', text: 'yes, ship it' })
-  expect(seen.stdins[seen.calls.findLastIndex(c => c.includes('brief'))]).toBe('yes, ship it')
-  await ui.unmount()
-  expect(await cmd('', { kind: 'composer' })).toMatch(/pane open/)
-  const board = (args: string, kind: 'composer' | 'model' = 'composer') =>
-    $.command.run({ command: 'board', args, origin: { kind } as never, presentation: 'inline' as never }).then((r: any) => r.text as string)
-  expect(await board('chat reply 002-pi thanks')).toBe('Posted on chat.')
-  expect(await board('chat say hi', 'model')).toMatch(/must be typed by the user/)
+test('a post or diff without a topic is not guessed between several', async ($, on) => {
+  const { board, drawn } = await start($, on, [DONE, { ...DONE, topic: 'other-2' }],
+    argv => (argv[1] === 'board' ? { stdout: JSON.stringify([{ topic: 'chat' }, { topic: 'other-2' }]) } : undefined))
+  for (const args of ['diff', 'say hi']) expect((await board(args)).text).toMatch(/Which one/)
+  expect(drawn()).toEqual([])
 })
 
-test('team subcommands split arguments and approve forwards --parallel', async ($, on) => {
-  const { seen, cmd } = await start($, on, [PLANNED])
-  await cmd('team save regular agy,claude:sonnet,agy')
-  const teamCall = seen.calls.find(c => c[1] === 'team')
-  expect(teamCall?.slice(1)).toEqual(['team', '--host', 'claude', 'save', 'regular', 'agy,claude:sonnet,agy'])
+test('/swarm-team set passes the team itself to the core', async ($, on) => {
+  const { team, ran } = await start($, on)
+  await team('set pi,agy')
+  expect(ran('team')[0]?.slice(1)).toEqual(['team', '--host', 'claude', 'pi,agy'])
+  expect((await team('set')).text).toMatch(/Usage/)
+  expect(ran('team').length).toBe(1)
+})
+
+test('the model can read the board but not post on it', async ($, on) => {
+  const { board, drawn } = await start($, on, [DONE])
+  for (const args of ['say hi', 'reply hi', 'chat say hi', 'chat reply 002-pi ok', 'say diff', '--x chat say hi', 'chat --x say hi']) {
+    expect((await board(args, 'model')).text).toMatch(/must be typed by the user/)
+  }
+  expect(drawn()).toEqual([])
+  for (const args of ['', 'chat', '#2', 'diff', 'chat diff']) expect((await board(args, 'model')).text).toBe('drawn')
+})
+
+test('agent text cannot send escape sequences to the terminal', async ($, on) => {
+  const { board } = await start($, on, [], argv => (argv[0]?.endsWith('render.py') ? { stdout: 'hi\u001b]52;c;Zm9v\u0007' } : undefined))
+  expect((await board('')).text).toBe('hi]52;c;Zm9v')
+})
+
+test('a bare /swarm-team hands the team and models to Claude', async ($, on) => {
+  const { team, drawn } = await start($, on, [], argv => (argv[1] === 'capabilities' ? { stdout: 'pi: model-a' } : undefined))
+  for (const args of ['', 'compose']) {
+    const r = await team(args)
+    expect(r.isTextDisplayOnly).toBeUndefined()
+    expect(r.text).toMatch(/drawn[\s\S]*pi: model-a[\s\S]*wait[\s\S]*swarm-team save/)
+  }
+  expect(drawn()).toEqual([['team'], ['team']])
+})
+
+test('the model may save a composed team but not change the rest', async ($, on) => {
+  const { team, ran } = await start($, on, [PLANNED])
+  await team('save strict agy,claude:sonnet', 'model')
+  expect(ran('team')[0]?.slice(1)).toEqual(['team', '--host', 'claude', 'save', 'strict', 'agy,claude:sonnet'])
+  for (const args of ['delete strict', 'use strict', 'set pi', 'auto on', 'learn', 'doctor --live', 'pi,agy', 'save strict pi --x']) {
+    expect((await team(args, 'model')).text).toMatch(/must be typed by the user/)
+  }
+  expect(ran('team').length).toBe(1)
+  expect(ran('learn').length + ran('doctor').length).toBe(0)
+  await team('delete strict')
+  expect(ran('team').length).toBe(2)
+})
+
+test('approve forwards --parallel', async ($, on) => {
+  const { cmd, ran } = await start($, on, [PLANNED])
   await cmd('approve --parallel fix-login-1')
-  const appCall = seen.calls.find(c => c[1] === 'approve')
-  expect(appCall?.slice(1)).toEqual(['approve', '--background', '--host', 'claude', '--parallel', 'fix-login-1'])
+  expect(ran('approve')[0]?.slice(1)).toEqual(['approve', '--background', '--host', 'claude', '--parallel', 'fix-login-1'])
 })

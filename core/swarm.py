@@ -149,7 +149,7 @@ START = [action("demo", "Try it on a throwaway project", "t", primary=True),
 
 
 def actions(state, running):
-    """What the user can do with this run now. The plugins and the dashboard draw this list and nothing else."""
+    """What the user can do with this run now. Every plugin draws this list and nothing else."""
     phase = state["phase"]
     discard = action("discard", "Drop it", "x")
     change = action("change", "Change it", "c", input="What should be different?")
@@ -190,16 +190,18 @@ def actions(state, running):
 
 
 def card(info, opener):
-    """A short note to the user about one run: what is going on and the keys for what they can do now.
+    """A short inline note to the user about one run: current phase and how to inspect it.
 
-    `opener` is how this host opens the live view, such as `/swarm-bridge:watch`.
+    `opener` is how this host opens the inline board, such as `/swarm-bridge:board`.
     Hooks show it to the user only."""
     title = " ".join(str(info["title"]).split())[:100]
     head = f"**Swarm: {info['label']}**: {title}"
+    topic = info.get("topic", "")
+    inspect = f"{opener} {topic}".strip() if topic else opener
     if info["is_running"]:
-        return f"{head}\n\nNow: {info['step']}. Follow it live with {opener}."
-    keys = ", ".join(f"`{a['key']}` {a['label'].lower()}" for a in info["actions"] if a["enabled"])
-    return f"{head}\n\nIn the live view ({opener}): {keys}." if keys else head
+        return f"{head}\n\nNow: {info['step']}. Inspect: `{inspect}`."
+    acts = ", ".join(a["label"].lower() for a in info["actions"] if a["enabled"])
+    return f"{head}\n\nInspect: `{inspect}` ({acts})." if acts else f"{head}\n\nInspect: `{inspect}`."
 
 
 def describe(state):
@@ -212,7 +214,7 @@ def describe(state):
         roster = {r["name"]: r["state"] for r in comm.status(tdir, state["topic"])["roster"]}
     keys = ("topic", "title", "phase", "step", "started", "updated", "check", "plan", "plan_id", "objections",
             "worktree", "patch", "review", "check_exit", "check_before", "attempts", "files", "error", "host",
-            "questions")
+            "questions", "dirty_base")
     info = {k: state.get(k) for k in keys}
     # Names of files and folders come from the repository and end up on every screen.
     info.update({k: comm._printable(info[k]) for k in ("title", "step", "check") if info[k]})
@@ -307,7 +309,8 @@ def start(problem, top, root, args):
     if path.exists() or worktree.exists() or (tdir.is_dir() and comm.messages(tdir)):
         raise comm.CommError(f"'{topic}' already exists; choose another --topic.")
     check = None if args.no_check else args.check or env.find_check(top)
-    if flow.changed_files(top, "HEAD"):
+    dirty = bool(flow.changed_files(top, "HEAD"))
+    if dirty:
         print("Note: your uncommitted changes are not part of this; agents start from your last commit.",
               file=sys.stderr)
     worktree_made = False
@@ -319,7 +322,7 @@ def start(problem, top, root, args):
     now = time.time()
     run = flow.Flow({
         "topic": topic, "title": title, "root": str(root), "repo": str(top), "worktree": str(worktree), "base": base,
-        "worktree_made": worktree_made,
+        "worktree_made": worktree_made, "dirty_base": dirty,
         "team": team, "backend": "omnigent" if args.omnigent else "cli", "check": check, "host": args.host,
         "notify": args.notify, "phase": "discussing", "step": "starting", "started": now, "updated": now,
         "problem": problem.rstrip(), "sessions": {}, "objections": {}, "noise": [], "turns": [],
@@ -830,7 +833,6 @@ def cmd_team(args):
             saved = env.saved_team()
             print(f"Regular team: {env.describe(env.parse_team(saved))}" if saved else "Regular team: none")
             _print_presets()
-            print(f"Auto-open watch window: {'on' if env.watch_window_enabled() else 'off'}")
             return 0
         elif sub == "save":
             if len(parts) < 3:
@@ -854,13 +856,6 @@ def cmd_team(args):
                 raise comm.CommError("Usage: team delete <preset>")
             key = env.delete_preset(parts[1])
             print(f"Deleted preset '{key}'.")
-            return 0
-        elif sub == "window":
-            if len(parts) != 2 or parts[1].lower() not in ("on", "off"):
-                raise comm.CommError("Usage: team window on|off")
-            enabled = parts[1].lower() == "on"
-            env.set_watch_window(enabled)
-            print(f"Auto-open watch window: {'on' if enabled else 'off'}")
             return 0
         else:
             spec_text = env.resolve_team_spec(" ".join(parts))
@@ -965,84 +960,6 @@ def cmd_sign(_args):
     return 0
 
 
-def cmd_watch(args):
-    """A live view of the solves here, with one key per action, for a terminal beside any agent."""
-    import watch  # only this command needs the terminal view
-
-    cwd = str(Path(args.cwd).resolve())
-    if args.window:
-        if args.if_enabled and not env.watch_window_enabled():
-            print("Live view not auto-opened (watch_window is off). Run watch to open it, or status to check progress.")
-            return 0
-        cmd = [sys.executable, "-B", str(Path(__file__).resolve()), "watch", "--cwd", cwd,
-               *(["--host", args.host] if args.host else [])]
-        launch = watch.window_command(cmd)
-        if not launch:
-            print("No terminal to open it in was found. Run this in a second terminal:\n" + " ".join(cmd))
-            return 0
-        subprocess.Popen(launch, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
-        print(f"Opened the live view with {launch[0]}. Its keys act on the run; q closes it.")
-        return 0
-    if not sys.stdout.isatty():
-        raise comm.CommError("watch needs a terminal; from an agent, use watch --window.")
-    watch.run_curses(cwd, args.host)
-    return 0
-
-
-def open_browser(url):
-    """Opens the page without making the browser our child: one that inherits our output keeps the caller waiting
-    for that output to end (agy's command runner did, for as long as the browser ran)."""
-    subprocess.Popen([sys.executable, "-c", "import sys, webbrowser; webbrowser.open(sys.argv[1])", url],
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True)
-
-
-def cmd_dashboard(args):
-    """The web view of this repository's solves and board topics. One per repository, on this machine only."""
-    import dashboard  # only this command needs the web server
-
-    found = dashboard.running(args.cwd)
-    if args.stop:
-        if not found:
-            print("No dashboard is running for this repository.")
-            return 0
-        os.kill(found["pid"], signal.SIGTERM)
-        for _ in range(50):
-            if not dashboard.running(args.cwd):
-                break
-            time.sleep(0.1)
-        print("Stopped the dashboard.")
-        return 0
-    if found:
-        url = found["url"]
-    elif args.background:
-        fd = os.open(env.state_dir() / "dashboard.log", os.O_CREAT | os.O_APPEND | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "ab") as log:
-            subprocess.Popen([sys.executable, "-B", __file__, "dashboard", "--cwd", str(args.cwd), "--port",
-                              str(args.port)], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
-        for _ in range(100):
-            found = dashboard.running(args.cwd)
-            if found:
-                break
-            time.sleep(0.05)
-        if not found:
-            raise comm.CommError("The dashboard did not start; see dashboard.log in the state folder.")
-        url = found["url"]
-    else:
-        def ready(url):
-            print(f"Dashboard for {env.repo_top(args.cwd) or args.cwd}, on this machine only. Stop it with Ctrl-C.\n"
-                  f"{url}", flush=True)
-            if args.open:
-                open_browser(url)
-        dashboard.serve(args.cwd, args.port, ready)
-        return 0
-    if args.open:
-        open_browser(url)
-    print(f"The dashboard runs on this machine only. Open:\n{url}")
-    return 0
-
-
 def parser():
     ap = argparse.ArgumentParser(prog="swarm.py", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1104,7 +1021,7 @@ def parser():
     p.add_argument(
         "team",
         nargs="*",
-        help="spec, preset, or: list | save <name> <spec> | use <name> | delete <name> | auto | window on|off",
+        help="spec, preset, or: list | save <name> <spec> | use <name> | delete <name> | auto",
     )
     p = add("capabilities", cmd_capabilities, "list the models each installed agent offers")
     p.add_argument("agent", nargs="?", choices=env.KINDS, help="only this one")
@@ -1118,18 +1035,6 @@ def parser():
     p.add_argument("--live", action="store_true",
                    help="also give each agent of the team one tiny turn; the builder edits a file")
     p.add_argument("--json", action="store_true")
-    p = add("watch", cmd_watch, "a live view in the terminal, with a key for each thing you can do now")
-    p.add_argument("--window", action="store_true", help="open it in a new terminal window or tmux split, and return")
-    p.add_argument(
-        "--if-enabled",
-        action="store_true",
-        help="only open a window when watch_window is enabled in config",
-    )
-    p = add("dashboard", cmd_dashboard, "a web page with every solve and board topic here, for this machine only")
-    p.add_argument("--port", type=int, default=7420, help="first port to try (default: 7420)")
-    p.add_argument("--open", action="store_true", help="open it in the browser")
-    p.add_argument("--background", action="store_true", help="keep it running and return at once")
-    p.add_argument("--stop", action="store_true", help="stop the one that runs for this repository")
     add("sign", cmd_sign, "make a key so that only this machine can post on your boards")
     internal = sub.add_parser("_run")  # no help text, so it stays out of --help
     internal.set_defaults(func=lambda a: advance(a.topic))

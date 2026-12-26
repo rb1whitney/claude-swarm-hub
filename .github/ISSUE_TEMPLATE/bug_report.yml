@@ -12,7 +12,7 @@ body:
     id: steps
     attributes:
       label: Steps to reproduce
-      description: Commands you ran, and what `/swarm doctor` (or `python3 core/swarm.py doctor`) says. Leave out anything private from the board.
+      description: Commands you ran, and what `/swarm-team doctor` (or `python3 core/swarm.py doctor`) says. Leave out anything private from the board.
     validations:
       required: true
   - type: input

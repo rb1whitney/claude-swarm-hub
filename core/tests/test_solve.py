@@ -16,6 +16,10 @@ class PlanTest(Sandbox):
     def test_plan_waits_for_approval(self):
         code, out, _ = self.plan()
         self.assertEqual(code, 0)
+        self.assertFalse(self.status()["dirty_base"])
+        (self.repo / "dirty.txt").write_text("uncommitted\n")
+        self.swarm("solve", "dirty run", "--topic", "t2", "--check", "true")
+        self.assertTrue(self.status("t2")["dirty_base"])
         self.assertIn("approve t1", out)
         self.assertEqual(self.state()["phase"], "planned")
         self.assertFalse((self.tree / "new.txt").exists())
