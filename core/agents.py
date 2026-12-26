@@ -79,7 +79,7 @@ class CliBackend:
             raise comm.CommError(f"Not on PATH: {', '.join(missing)}. Install it, or choose others with --team.")
 
     @staticmethod
-    def command(member, prompt, write):
+    def command(member, prompt, write, extra_dirs=()):
         """(argv, stdin). The builder edits files and the workflow runs the checks, so nobody is offered a shell.
 
         Codex has no other way to read files; its own sandbox limits what that shell can write."""
@@ -101,6 +101,9 @@ class CliBackend:
                    "--ignore-rules", "--sandbox", "workspace-write" if write else "read-only"]
         else:
             cmd = ["agy", "--mode", "accept-edits" if write else "plan", "--print-timeout", f"{TURN_SECONDS}s"]
+        if extra_dirs and kind in ("claude", "codex", "agy"):
+            for d in extra_dirs:
+                cmd += ["--add-dir", str(d)]
         if model:
             cmd += ["--model", model]
         if kind == "claude":
@@ -109,8 +112,8 @@ class CliBackend:
             return [*cmd, "-"], prompt
         return (cmd + [prompt] if kind == "pi" else cmd + ["-p", prompt]), None
 
-    def turn(self, member, prompt, cwd, write, seconds=TURN_SECONDS + 15):
-        cmd, stdin = self.command(member, prompt, write)
+    def turn(self, member, prompt, cwd, write, seconds=TURN_SECONDS + 15, extra_dirs=()):
+        cmd, stdin = self.command(member, prompt, write, extra_dirs=extra_dirs)
         # SWARM_TURN keeps this project's own plugins quiet inside the agents they start.
         env = {**os.environ, "AGENT_COMM_HOOKS": "0", "SWARM_TURN": "1"}
         code, out, err = run(cmd, cwd, seconds, stdin, env)

@@ -6,7 +6,7 @@ import type { Action, Run, View, Worker } from '../types'
 
 type $ = EngineInterface
 
-const view = atom({ plugin: 'swarm-bridge', key: 'view' } as const, { isActive: false, pendingDiscard: '' } as View, { shape: 'view-2' })
+const view = atom({ plugin: 'swarm-bridge', key: 'view' } as const, { isActive: false, pendingDiscard: '', folder: '', from: '', held: '' } as View, { shape: 'view-3' })
 const runs = atom({ plugin: 'swarm-bridge', key: 'runs' } as const, [] as Run[], { shape: 'runs-1' })
 const start = atom({ plugin: 'swarm-bridge', key: 'start' } as const, [] as Action[], { shape: 'start-1' })
 const workers = atom({ plugin: 'swarm-bridge', key: 'workers' } as const, [] as Worker[], { shape: 'workers-1' })
