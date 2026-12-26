@@ -1,7 +1,7 @@
 // What the user can do with a solve. The slash commands end here.
-import { TOPIC_RE, ctx, refresh, render, swarm } from './core'
+import { TOPIC_RE, ctx, findProject, refresh, render, swarm } from './core'
 import type { $ } from './core'
-import { getRuns, getStart, getView, setView } from './state'
+import { getRuns, getStart, getView, getWorkers, setView } from './state'
 import type { Run } from '../types'
 
 const SOLVE_USAGE = 'What would you like to solve? Example: /swarm solve the login page logs people out'
@@ -86,7 +86,7 @@ export async function solve($: $, text: string): Promise<string> {
   const options: string[] = []
   let problem = text.trim()
   for (;;) {
-    const m = /^--(omnigent|no-check|(check|team|topic)\s+(?:"([^"]*)"|(\S+)))(?:\s+|$)/.exec(problem)
+    const m = /^--(omnigent|no-check|(check|team|topic|repo)\s+(?:"([^"]*)"|(\S+)))(?:\s+|$)/.exec(problem)
     if (!m) break
     options.push(...(m[2] ? [`--${m[2]}`, m[3] ?? m[4] ?? ''] : [`--${m[1]}`]))
     problem = problem.slice(m[0].length)
@@ -94,7 +94,17 @@ export async function solve($: $, text: string): Promise<string> {
   if (!problem || problem.startsWith('--')) return SOLVE_USAGE
   // The problem goes over stdin, so no character in it can turn into an option or a shell command.
   const r = await swarm($, ['solve', '--background', '--host', 'claude', ...team(), ...options, '-'], problem)
-  if (!r.ok) return r.err
+  if (!r.ok) {
+    // With --repo the core names the repository at fault, whatever folder this is.
+    if (options.includes('--repo')) return r.err
+    // Only a folder agents cannot work in is worth asking about; any other reason stands as it is.
+    const place = await findProject($, ctx.cwd)
+    if (place.ok || !place.err) return r.err
+    await setView($, { held: text.trim() })
+    return `${place.err} Agents need a project to work in.\n`
+      + 'Your request is kept. Name the project and it starts there: /swarm --in <folder>'
+  }
+  await setView($, { held: '' })
   const topic = /^topic=(\S+)$/m.exec(r.out)?.[1] ?? ''
   if (!TOPIC_RE.test(topic)) return 'It started, but did not say under which name. See /swarm status.'
   await refresh($)
@@ -102,6 +112,22 @@ export async function solve($: $, text: string): Promise<string> {
   const run = (await getRuns($)).find(r => r.topic === topic)
   if (run?.phase === 'asking') return `${run.summary ?? ''}\n\nAnswer with /swarm answer ${topic} <number or team>`.trim()
   return SAID.solve!
+}
+
+/** Points every /swarm command of this session at another project. Returns why it could not, or an empty string. */
+export async function workIn($: $, folder: string): Promise<string> {
+  const place = await findProject($, folder)
+  if (!place.ok) return place.err
+  const project = place.out.trim()
+  if (project === ctx.cwd) return ''
+  // Reports and announcements are read from one board, so leaving it would lose them.
+  if ((await getRuns($)).some(r => r.is_running) || (await getWorkers($)).some(w => !w.isStopped)) {
+    return `Agents are still working in ${ctx.cwd}. Wait for them, or stop them, before you change project.`
+  }
+  const { from } = await getView($)
+  await setView($, { folder: project, from: from || ctx.cwd, pendingDiscard: '' })
+  ctx.cwd = project
+  return refresh($)
 }
 
 export async function printed($: $, args: string[]): Promise<string> {

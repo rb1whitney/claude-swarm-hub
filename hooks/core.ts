@@ -27,9 +27,9 @@ export function oneLine(text: string, limit: number): string {
 
 type Ran = { ok: boolean; out: string; err: string }
 
-async function python($: $, script: string, args: string[], stdin?: string): Promise<Ran> {
+async function python($: $, args: string[], stdin?: string): Promise<Ran> {
   try {
-    const r = await $.process.run(['python3', '-B', `${$.plugin.root}/core/${script}`, ...args],
+    const r = await $.process.run(['python3', '-B', ...args],
       { cwd: ctx.cwd, stdin, timeoutMs: args.includes('--live') ? 180_000 : 60_000 })
     // The last line is the reason; anything before it is notes.
     const err = r.stderr.trim().split('\n').pop() ?? ''
@@ -39,20 +39,41 @@ async function python($: $, script: string, args: string[], stdin?: string): Pro
   }
 }
 
+// Says in one line why agents could not work in a folder, or prints the repository it belongs to.
+const FIND_PROJECT = `
+import os, subprocess, sys
+path = os.path.realpath(os.path.expanduser(sys.argv[1]))
+def git(*args):
+    return subprocess.run(["git", "-C", path, *args], capture_output=True, text=True)
+if not os.path.isdir(path):
+    sys.exit(f"There is no folder {path}.")
+top = git("rev-parse", "--show-toplevel")
+if top.returncode:
+    sys.exit(f"{path} is not in a git repository.")
+if git("rev-parse", "--verify", "HEAD").returncode:
+    sys.exit(f"{top.stdout.strip()} is a git repository without a commit.")
+print(top.stdout.strip())
+`
+
+/** The repository a folder belongs to, if agents can work there. */
+export function findProject($: $, folder: string): Promise<Ran> {
+  return python($, ['-c', FIND_PROJECT, folder])
+}
+
 export function swarm($: $, args: string[], stdin?: string): Promise<Ran> {
-  return python($, 'swarm.py', args, stdin)
+  return python($, [`${$.plugin.root}/core/swarm.py`, ...args], stdin)
 }
 
 /** The core's own drawing of the board or the team, as text for the scrollback. */
 export async function render($: $, args: string[]): Promise<string> {
-  const r = await python($, 'render.py',
-    ['--board-cmd', '/swarm-board', '--swarm-cmd', '/swarm', '--team-cmd', '/swarm-team', ...args])
+  const r = await python($,
+    [`${$.plugin.root}/core/render.py`, '--board-cmd', '/swarm-board', '--swarm-cmd', '/swarm', '--team-cmd', '/swarm-team', ...args])
   return clean(r.ok ? r.out : r.out.trim() || r.err, 90_000).trim()
 }
 
 export async function comm($: $, args: string[], stdin?: string): Promise<Ran> {
   if (!ctx.root) await refresh($)
-  return python($, 'comm.py', ['--root', ctx.root, ...args], stdin)
+  return python($, [`${$.plugin.root}/core/comm.py`, '--root', ctx.root, ...args], stdin)
 }
 
 export function quote(s: string): string {
