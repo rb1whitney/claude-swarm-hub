@@ -161,7 +161,11 @@ def command_for(host, action, topic):
     if host in ("claude", "pi"):
         return f"/swarm {action} {topic}"
     if host == "agy":
-        return f"/swarm-bridge:{action} {topic}"
+        if action in ("board", "diff", "status", "show", "watch", "dashboard"):
+            return "/swarm-bridge:board"
+        if action in ("team", "learn", "retro", "capabilities", "doctor", "stats"):
+            return "/swarm-bridge:team"
+        return "/swarm-bridge:swarm"
     return f"python3 {Path(__file__).with_name('swarm.py')} {action} {topic}"
 
 
@@ -170,8 +174,9 @@ class Flow:
         self.s, self.path, self.backend, self.out = state, path, backend, out
         self.root, self.work = Path(state["root"]), Path(state["worktree"])
         self.team = state["team"]
-        self.lead, self.builder = self.team[0], self.team[1]
-        self.reviewer = self.team[2] if len(self.team) > 2 else self.team[0]
+        self.lead = self.team[0] if len(self.team) > 0 else None
+        self.builder = self.team[1] if len(self.team) > 1 else None
+        self.reviewer = self.team[2] if len(self.team) > 2 else self.lead
         self.before = set()  # changed before this round of talking began
         self._lock = threading.Lock()
 

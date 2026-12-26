@@ -49,9 +49,9 @@ export async function drawPane($: $, e: Args<'ui.render'> & { component: 'Pane' 
       </Box>
       {run && (
         <Box gap="md">
-          {tabs.map(([id, label]) => (
-            <Button key={`tab-${id}`} label={label} plain dimColor={id !== tab}
-              onPress={() => show($, run.topic, id)} />
+          {tabs.map(([id, label], idx) => (
+            <Button key={`tab-${id}`} label={`${idx + 1} ${label}`} hotkey={String(idx + 1)} plain dimColor={id !== tab}
+              onPress={() => show($, run.topic, id, true)} />
           ))}
         </Box>
       )}
@@ -61,6 +61,10 @@ export async function drawPane($: $, e: Args<'ui.render'> & { component: 'Pane' 
         {run && tab === 'diff' && (await diffView($, e))}
         {(!run || tab === 'talk') && (await talk($, e))}
       </Box>
+      {run && tab === 'talk' && !['applied', 'discarded', 'done', 'failed', 'cancelled'].includes(run.phase) && (
+        <Input key="talk-say" label="Reply" placeholder="tell the agents something" submitLabel="send"
+          onSubmit={text => tell($, perform($, 'say', text, run.topic))} />
+      )}
       {run && (await nextStep($, e, run))}
       {!run && topic !== CREW && (
         <Input key="post" label="Write here" placeholder="everyone on this topic reads it" submitLabel="post"
@@ -68,32 +72,35 @@ export async function drawPane($: $, e: Args<'ui.render'> & { component: 'Pane' 
       )}
       {others.length > 0 && (
         <Box flexDirection="column">
-          <Text dimColor>Also here</Text>
-          {others.slice(0, 5).map(r => (
-            <Button key={`run-${r.topic}`} plain onPress={() => show($, r.topic)}>
-              {oneLine(r.title, 60)} <Text dimColor>{r.label}</Text>
+          <Text dimColor>Also here (keys 4-8 switch threads)</Text>
+          {others.slice(0, 5).map((r, i) => (
+            <Button key={`run-${r.topic}`} hotkey={String(4 + i)} plain onPress={() => show($, r.topic, 'overview', true)}>
+              {4 + i} {oneLine(r.title, 56)} <Text dimColor>{r.label}</Text>
             </Button>
           ))}
         </Box>
       )}
-      {await topicList($, e, topic)}
+      {await topicList($, e, topic, 4 + Math.min(others.length, 5))}
     </Box>
   )
 }
 
 /** Plain board threads between agents, the ones no solve owns. */
-async function topicList($: $, e: Args<'ui.render'> & { component: 'Pane' }, topic: string) {
+async function topicList($: $, e: Args<'ui.render'> & { component: 'Pane' }, topic: string, startKey = 4) {
   const { Box, Button, Text } = $.ui.resolve(e)
   const plain = (await getTopics($)).filter(t => !t.is_run && t.topic !== topic && t.topic !== CREW)
   if (plain.length === 0) return undefined
   return (
     <Box flexDirection="column">
       <Text dimColor>Board topics</Text>
-      {plain.slice(0, 5).map(t => (
-        <Button key={`topic-${t.topic}`} plain onPress={() => show($, t.topic, 'talk')}>
-          {t.topic} <Text dimColor>{t.posts} posts{t.lead ? `, lead ${t.lead}` : ''}{t.untrusted ? `, ${t.untrusted} unsigned` : ''}</Text>
-        </Button>
-      ))}
+      {plain.slice(0, 5).map((t, i) => {
+        const key = startKey + i <= 9 ? String(startKey + i) : undefined
+        return (
+          <Button key={`topic-${t.topic}`} hotkey={key} plain onPress={() => show($, t.topic, 'talk', true)}>
+            {key ? `${key} ` : ''}{t.topic} <Text dimColor>{t.posts} posts{t.lead ? `, lead ${t.lead}` : ''}{t.untrusted ? `, ${t.untrusted} unsigned` : ''}</Text>
+          </Button>
+        )
+      })}
     </Box>
   )
 }

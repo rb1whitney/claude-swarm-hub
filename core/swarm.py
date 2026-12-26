@@ -390,7 +390,7 @@ def take_team(run, text):
     if pick == "none":
         problem = run.brief()
         cleanup(run)
-        run.save(phase="discarded", step="no swarm", choosing=None, questions=None)
+        run.save(phase="discarded", step="no swarm", team=[], choosing=None, questions=None)
         print(f"No swarm: nobody was started. Give your request to one agent:\n\n{problem}")
         return False
     team = env.parse_team(pick)

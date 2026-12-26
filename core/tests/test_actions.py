@@ -83,9 +83,7 @@ class ContractTest(Sandbox):
     def test_text_status_names_every_next_step_for_the_place_the_user_is(self):
         self.plan("--check", "true")
         out = self.swarm("status", "--host", "agy")[1]
-        self.assertIn("/swarm-bridge:approve t1", out)
-        self.assertIn("/swarm-bridge:change t1 <what to change>", out)
-        self.assertIn("/swarm-bridge:discard t1", out)
+        self.assertIn("/swarm-bridge:swarm", out)
 
 
 class BoardListTest(Sandbox):

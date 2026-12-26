@@ -20,7 +20,7 @@ const HELP = `/swarm                      open the pane
 /swarm retro                what the team has learned; /swarm learn keeps a suggested lesson
 /swarm cancel               stop working agents
 /swarm status               every solve in this repository
-/swarm team [spec|preset|save|use|list|delete|auto|window on|off]  manage teams, presets, and watch window
+/swarm team [spec|preset|save|use|list|delete|auto]  manage teams, presets & watch window
 /swarm capabilities         the models each agent offers
 /swarm stats                how each agent has done so far
 /swarm doctor               check the setup
@@ -66,7 +66,7 @@ async function run($: $, sub: string, rest: string): Promise<string> {
   const [first = '', ...more] = rest.split(/\s+/)
   switch (sub) {
     // Pin the run on screen: with none picked, "the newest" would change when another one starts or ends.
-    case '': await show($, (await getView($)).topic || (await current($))?.topic || ''); return 'Swarm pane open. /swarm help lists what you can do.'
+    case '': await show($, (await getView($)).topic || (await current($))?.topic || '', 'overview', true); return 'Swarm pane open. /swarm help lists what you can do.'
     case 'solve': return solve($, rest)
     case 'demo': return perform($, 'demo')
     case 'approve': {
@@ -151,7 +151,7 @@ export const register: Register = (on, options) => {
     }
     await activate($)
     const shown = topic || (await getView($)).topic || (await getRuns($))[0]?.topic || ''
-    await show($, shown, 'talk')
+    await show($, shown, 'talk', true)
     return { text: shown ? `Discussion of ${shown} is in the pane.` : 'No discussion yet. Start one: /swarm solve <problem>',
       isTextDisplayOnly: true }
   })

@@ -41,6 +41,7 @@ class PresetsAndConfigTest(Sandbox):
         # Answer without naming topic slug auto-picks sole waiting run.
         self.assertEqual(self.swarm("answer", "1")[0], 0)
         self.assertEqual(self.state("t1")["phase"], "discarded")
+        self.assertEqual(self.state("t1")["team"], [])  # no phantom team on no-swarm runs
         # Remarks rejected on discarded run.
         self.assertEqual(self.swarm("say", "t1", "hello")[0], 1)
         # Cancel uses key 'k', Drop uses key 'x' (no collision).

@@ -24,7 +24,9 @@ FINISHED = ("applied", "discarded")
 # How each action reaches swarm.py. Words go over stdin, never on a command line.
 ARGS = {
     "demo": ["demo", "--background", "--ask"], "solve": ["solve", "--background", "--ask", "-"],
-    "approve": ["approve", "--background", "{topic}"], "change": ["change", "{topic}", "--background", "-"],
+    "approve": ["approve", "--background", "{topic}"],
+    "approve-parallel": ["approve", "--parallel", "--background", "{topic}"],
+    "change": ["change", "{topic}", "--background", "-"],
     "say": ["say", "{topic}", "-"], "apply": ["apply", "{topic}"], "discard": ["discard", "{topic}"],
     "cancel": ["cancel", "{topic}"], "answer": ["answer", "{topic}", "--background", "-"],
     "learn": ["learn", "{topic}"],

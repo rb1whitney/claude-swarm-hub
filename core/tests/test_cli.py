@@ -181,7 +181,7 @@ class MessagesTest(Sandbox):
 
     def test_next_command_fits_the_place_the_user_is_in(self):
         self.assertEqual(flow.command_for("pi", "apply", "t"), "/swarm apply t")
-        self.assertEqual(flow.command_for("agy", "apply", "t"), "/swarm-bridge:apply t")
+        self.assertEqual(flow.command_for("agy", "apply", "t"), "/swarm-bridge:swarm")
         self.assertIn("swarm.py apply t", flow.command_for(None, "apply", "t"))
 
     def test_verdict_needs_the_word_at_the_start_of_a_line(self):
