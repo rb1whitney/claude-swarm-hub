@@ -169,10 +169,38 @@ def command_for(host, action, topic):
     return f"python3 {Path(__file__).with_name('swarm.py')} {action} {topic}"
 
 
+def run_repos(state):
+    """Normalized list of repo entries for single- or multi-repo runs."""
+    if state.get("repos"):
+        return state["repos"]
+    return [{
+        "name": Path(state["repo"]).name,
+        "repo": state["repo"],
+        "worktree": state["worktree"],
+        "base": state["base"],
+        "worktree_made": state.get("worktree_made", True),
+        "dirty_base": state.get("dirty_base", False),
+        "check": state.get("check"),
+        "patch": state.get("patch"),
+        "fingerprint": state.get("fingerprint"),
+        "files": state.get("files") or [],
+        "noise": state.get("noise") or [],
+    }]
+
+
+def _patch_path(state_path, topic, repo_entry, multi):
+    if not multi:
+        return state_path.with_suffix(".patch")
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", repo_entry["name"]).strip("-") or "repo"
+    return state_path.parent / f"{topic}--{safe}.patch"
+
+
 class Flow:
     def __init__(self, state, path, backend, out=print):
         self.s, self.path, self.backend, self.out = state, path, backend, out
         self.root, self.work = Path(state["root"]), Path(state["worktree"])
+        self.repos = run_repos(state)
+        self.multi = len(self.repos) > 1
         self.team = state["team"]
         self.lead = self.team[0] if len(self.team) > 0 else None
         self.builder = self.team[1] if len(self.team) > 1 else None
@@ -243,7 +271,17 @@ class Flow:
 
     def ask(self, member, task, extra="", write=False, job="talk"):
         mark = secrets.token_hex(6)
-        scope = "Edit files only inside the current folder." if write else "Read-only: do not change any file."
+        extra_dirs = tuple(r["worktree"] for r in self.repos[1:]) if self.multi else ()
+        if self.multi:
+            roots = "\n".join(f"- {r['name']}: {r['worktree']} (check: {r.get('check') or 'none'})"
+                              for r in self.repos)
+            scope = (
+                f"Multi-repo run. Worktrees:\n{roots}\n"
+                + ("Edit files only inside the worktrees listed above." if write
+                   else "Read-only: do not change any file.")
+            )
+        else:
+            scope = "Edit files only inside the current folder." if write else "Read-only: do not change any file."
         lessons = retro.for_turn(self.s["repo"], member["role"], job)
         if lessons:
             task = (f"{task}\nLessons this team learned earlier and the user approved; follow them unless the request "
@@ -268,6 +306,8 @@ class Flow:
             if job == "retro":  # needs no code, and must not touch what was just reviewed
                 with tempfile.TemporaryDirectory(prefix="swarm-retro-") as folder:
                     answer = agents.CliBackend().turn(member, prompt, folder, False, seconds=RETRO_SECONDS)
+            elif extra_dirs:
+                answer = self.backend.turn(member, prompt, self.work, write, extra_dirs=extra_dirs)
             else:
                 answer = self.backend.turn(member, prompt, self.work, write)
             answer = tidy_answer(answer)
@@ -403,38 +443,69 @@ class Flow:
 
     # --- phase 2: build, check, review ---
 
+    def _repo_diff(self, entry, binary=True):
+        work = Path(entry["worktree"])
+        env.git(work, "add", "-N", "--", ".")
+        noise = entry.get("noise") or ([] if self.multi else self.s.get("noise") or [])
+        spec = [f":(exclude,literal){f}" for f in noise]
+        return env.git(work, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/",
+                       "--dst-prefix=b/", *(["--binary"] if binary else []), entry["base"], "--", ".", *spec)
+
     def diff(self, binary=True):
         """The change since base without hook noise. Includes new files, and commits if an agent made any."""
-        env.git(self.work, "add", "-N", "--", ".")
-        spec = [f":(exclude,literal){f}" for f in self.s["noise"]]
-        # Fixed prefixes: a user's diff.noprefix setting would otherwise make a patch that does not apply.
-        return env.git(self.work, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/",
-                       "--dst-prefix=b/", *(["--binary"] if binary else []), self.s["base"], "--", ".", *spec)
+        if not self.multi:
+            return self._repo_diff(self.repos[0], binary=binary)
+        parts = []
+        for entry in self.repos:
+            d = self._repo_diff(entry, binary=binary)
+            if d.strip():
+                parts.append(f"=== {entry['name']} ===\n{d}")
+        return "\n".join(parts)
 
-    def untracked(self):
-        out = env.git(self.work, "ls-files", "--others", "--exclude-standard", "-z")
+    def untracked(self, work=None):
+        out = env.git(work or self.work, "ls-files", "--others", "--exclude-standard", "-z")
         return {f for f in out.split("\0") if f}
 
     @staticmethod
     def fingerprint(diff):
         return hashlib.sha256(diff.encode("utf-8")).hexdigest()
 
-    def run_check(self):
-        check = self.s["check"]
+    def _run_repo_check(self, entry):
+        check = entry.get("check")
         if not check:
-            return None, "No check command was given, so nothing was tested."
-        self.step(f"running {check}")
-        before = self.untracked()
-        code, out, err = agents.run(check, self.work, CHECK_SECONDS, shell=True,
+            return None, f"No check command for {entry['name']}."
+        work = Path(entry["worktree"])
+        label = f"[{entry['name']}] " if self.multi else ""
+        self.step(f"running {label}{check}")
+        before = self.untracked(work)
+        code, out, err = agents.run(check, work, CHECK_SECONDS, shell=True,
                                     env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
-        # What only the test run created (caches, reports, build output) is its own, not the builder's change.
-        made = sorted(self.untracked() - before - set(self.s["noise"]))
+        noise = entry.setdefault("noise", [])
+        made = sorted(self.untracked(work) - before - set(noise))
         if made:
-            self.s["noise"] = self.s["noise"] + made[:500]
+            noise.extend(made[:500])
+            if not self.multi:
+                self.s["noise"] = noise
         text = (out + err).strip()
-        comm._atomic_write(self.path.with_suffix(".check.log"), text + "\n")
-        self.out(f"  exit {code}")
-        return code, f"`{check}` exited {code}\n\n{text[-TAIL_CHARS:]}"
+        log_name = (self.path.with_suffix(".check.log") if not self.multi
+                    else self.path.parent / f"{self.topic}--{entry['name']}.check.log")
+        comm._atomic_write(log_name, text + "\n")
+        self.out(f"  {label}exit {code}")
+        return code, f"{label}`{check}` exited {code}\n\n{text[-TAIL_CHARS:]}"
+
+    def run_check(self):
+        if not self.multi:
+            if not self.s["check"]:
+                return None, "No check command was given, so nothing was tested."
+            return self._run_repo_check(self.repos[0])
+        codes, reports = [], []
+        for entry in self.repos:
+            code, report = self._run_repo_check(entry)
+            codes.append(code)
+            reports.append(report)
+        non_zero = [c for c in codes if c not in (None, 0)]
+        overall = non_zero[0] if non_zero else (0 if 0 in codes else None)
+        return overall, "\n\n".join(reports)
 
     def _build_parallel(self, split):
         """Run 2-3 builder clones in parallel on disjoint scopes inside the shared worktree."""
@@ -537,11 +608,25 @@ class Flow:
             self.out(f"  {reviewer}: {result or 'unclear'}")
             patch = self.path.with_suffix(".patch")
             comm._atomic_write(patch, diff)
+            all_files = []
+            for entry in self.repos:
+                r_diff = self._repo_diff(entry)
+                r_noise = entry.get("noise") or ([] if self.multi else self.s.get("noise") or [])
+                r_files = [f for f in changed_files(Path(entry["worktree"]), entry["base"]) if f not in r_noise]
+                if self.multi:
+                    r_patch = _patch_path(self.path, self.topic, entry, multi=True)
+                    comm._atomic_write(r_patch, r_diff)
+                    entry["patch"] = str(r_patch)
+                    entry["fingerprint"] = self.fingerprint(r_diff)
+                    entry["files"] = r_files
+                    all_files.extend(f"{entry['name']}:{f}" for f in r_files)
+                else:
+                    all_files = r_files
             rounds = [*self.s.get("rounds", []), {"check_exit": code, "review": result,
                                                   "unmet": sum(not r["met"] for r in requirements)}]
+            extra_state = {"repos": self.repos} if self.multi else {}
             self.save(rounds=rounds, check_exit=code, review=result, attempts=attempt, patch=str(patch),
-                      fingerprint=mark, requirements=requirements,
-                      files=[f for f in changed_files(self.work, self.s["base"]) if f not in self.s["noise"]])
+                      fingerprint=mark, requirements=requirements, files=all_files, **extra_state)
             if result == "PASS" and code in (0, None):
                 break
             task = ("Fix the problems found by the check and the review, changing as little as possible. If you think "
@@ -599,7 +684,7 @@ class Flow:
         if apart:
             lines.append("- Changed outside the build, so not reviewed and not in the diff: "
                          + ", ".join(comm._printable(f) for f in apart[:10]))
-        if env.git(self.work, "rev-parse", "HEAD").strip() != s["base"]:
+        if any(env.git(Path(r["worktree"]), "rev-parse", "HEAD").strip() != r["base"] for r in self.repos):
             lines.append("- Note: an agent made a commit on the solve branch; nothing was pushed by this tool")
         if s.get("outside_scope"):
             lines.append("- Parallel build edited files outside SPLIT scopes: "
