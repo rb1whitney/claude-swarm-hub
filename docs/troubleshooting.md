@@ -7,7 +7,7 @@ tiny turn in an empty folder. The builder has to create a file there, so you see
 | You see | Do this |
 | --- | --- |
 | `Not on PATH: agy` (or `pi`, `claude`) | Install that agent, or choose a team without it: `team claude,pi` |
-| `<name> changed no files`, or doctor says it did not create the file | That agent may not edit files without asking, for example because of a company policy. Let another one build: `/swarm team claude,pi,agy` (lead, builder, reviewer). |
+| `<name> changed no files`, or doctor says it did not create the file | That agent may not edit files without asking, for example because of a company policy. Let another one build: `/swarm-team claude,pi,agy` (lead, builder, reviewer). |
 | `<name> failed (exit 1)` | Run that agent once by hand in the same folder. Usually it needs a login or has run out of quota. |
 | doctor says no test command was found, or a plan says nothing will be tested | Pass one: `solve --check "npm test" ...`. Without one, nothing is tested and the result never shows READY. |
 | `it already failed before the change` | Your tests fail on your last commit, before the agents did anything. The result is still shown. |

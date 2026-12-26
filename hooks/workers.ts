@@ -1,5 +1,5 @@
 // Claude workers that sleep between turns and wake when the board has something for them.
-import { CREW, NAME_RE, comm, commCommand, ctx, refresh, show, swarm } from './core'
+import { CREW, NAME_RE, comm, commCommand, ctx, refresh, swarm } from './core'
 import type { $ } from './core'
 import { getSeen, getWorkers, setSeen, setWorkers } from './state'
 import type { Post } from '../types'
@@ -41,7 +41,6 @@ export async function addWorker($: $, name: string, brief: string): Promise<stri
   const agentId = (res as { agentId?: string }).agentId ?? ''
   await setWorkers($, list => [...list, { name, agentId, brief, isStopped: false }])
   await comm($, ['roster', '--topic', CREW, '--name', name, '--state', 'working', '--role', 'member'])
-  await show($, CREW, 'talk')
   return `${name} is working. Its reports wake this session.`
 }
 

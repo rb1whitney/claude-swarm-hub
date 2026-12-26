@@ -161,7 +161,7 @@ def command_for(host, action, topic):
     if host in ("claude", "pi"):
         return f"/swarm {action} {topic}"
     if host == "agy":
-        if action in ("board", "diff", "status", "show", "watch", "dashboard"):
+        if action in ("board", "diff", "status", "show"):
             return "/swarm-bridge:board"
         if action in ("team", "learn", "retro", "capabilities", "doctor", "stats"):
             return "/swarm-bridge:team"

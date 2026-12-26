@@ -1,33 +1,33 @@
 import type { Register } from 'claude-code'
 
-import { dashboard, perform, printed, reply, solve } from './actions'
-import { TOPIC_RE, ctx, current, refresh, show } from './core'
+import { perform, printed, solve } from './actions'
+import { NAME_RE, ctx, refresh, render, swarm } from './core'
 import type { $ } from './core'
-import { drawBand, drawPane } from './pane'
 import { addWorker, stopWorker, tick, turnEnded } from './workers'
 import { getRuns, getView, getWorkers, setView } from './state'
 
 const POLL_MS = 3000
 const IDLE_TICKS = 5 // with nobody working, look only every fifth time
-const HELP = `/swarm                      open the pane
-/swarm solve <problem>      agents discuss it and bring you a plan
+const HELP = `/swarm solve <problem>      agents discuss it and bring you a plan
 /swarm demo                 see it work on a throwaway project
 /swarm approve [--parallel] build the plan (add --parallel for approved SPLIT workstreams)
 /swarm change <what>        change the plan or the result
 /swarm say <remark>         tell working agents something
 /swarm answer <text>        say who should work on it, or answer what the agents asked
-/swarm diff | apply | discard
-/swarm retro                what the team has learned; /swarm learn keeps a suggested lesson
+/swarm diff | apply         see the result, keep it
+/swarm discard              drop it (type it twice)
 /swarm cancel               stop working agents
 /swarm status               every solve in this repository
-/swarm team [spec|preset|save|use|list|delete|auto]  manage teams, presets & watch window
-/swarm capabilities         the models each agent offers
-/swarm stats                how each agent has done so far
-/swarm doctor               check the setup
-/swarm dashboard [--stop]   the same view in a browser, on this machine only
 /swarm worker <name> <job>  a Claude worker that reports back; /swarm stop <name>
-/board [topic]              what the agents wrote
-/board <topic> say <text>   write on a board topic; reply <id> <text> answers one post`
+With more than one unfinished solve, name it first: /swarm approve <name>
+/swarm-board                the board; <#|topic> for one, diff, say <message>
+/swarm-team                 your team, presets and models; describe a team and Claude saves it
+/swarm-team use|set|save|delete|auto|list|retro|learn|capabilities|doctor|stats`
+
+// Subcommands that live under /swarm-team.
+const MOVED = ['team', 'retro', 'learn', 'capabilities', 'doctor', 'stats']
+// These say their own errors, so they run even when the status cannot be read.
+const NEEDS_NO_RUNS = ['', 'help', 'status', 'solve', 'demo', 'worker', 'stop']
 
 let ticks = 0
 let isPolling = false
@@ -55,18 +55,21 @@ async function poll($: $): Promise<void> {
   }
 }
 
-/** Nothing runs in the background until the user has used a command here. */
-async function activate($: $): Promise<void> {
+/** Nothing runs in the background until the user has used a command here. Returns why the status cannot be read. */
+async function activate($: $): Promise<string> {
   if (!(await getView($)).isActive) await setView($, { isActive: true })
-  await refresh($)
+  const broken = await refresh($)
   startTimer($)
+  return broken
 }
 
 async function run($: $, sub: string, rest: string): Promise<string> {
   const [first = '', ...more] = rest.split(/\s+/)
+  // A discard waits only for its own repeat: anything else in between takes it back.
+  if (sub !== 'discard') await setView($, { pendingDiscard: '' })
+  if (MOVED.includes(sub)) return `/swarm ${sub} is now /swarm-team${sub === 'team' ? '' : ` ${sub}`}${rest ? ` ${rest}` : ''}`
   switch (sub) {
-    // Pin the run on screen: with none picked, "the newest" would change when another one starts or ends.
-    case '': await show($, (await getView($)).topic || (await current($))?.topic || '', 'overview', true); return 'Swarm pane open. /swarm help lists what you can do.'
+    case '': case 'help': return HELP
     case 'solve': return solve($, rest)
     case 'demo': return perform($, 'demo')
     case 'approve': {
@@ -81,38 +84,91 @@ async function run($: $, sub: string, rest: string): Promise<string> {
       const topic = tokens.find(t => t !== '--anyway') ?? ''
       return perform($, 'apply', anyway ? '--anyway' : '', topic)
     }
-    case 'learn': {
-      const topic = (await getRuns($)).some(r => r.topic === first) ? first : ''
-      return perform($, 'learn', rest.slice(topic.length).trim(), topic)
-    }
-    case 'discard': case 'cancel': return perform($, sub, '', rest)
+    case 'discard': case 'cancel': case 'diff': return perform($, sub, '', rest)
     case 'change': case 'say': case 'answer': {
       // The core prints these with the run's name in front, so that form has to work too.
       const topic = (await getRuns($)).some(r => r.topic === first) ? first : ''
       return perform($, sub, rest.slice(topic.length).trim(), topic)
     }
-    case 'dashboard': return dashboard($, rest === '--stop')
-    case 'diff': {
-      const topic = rest || (await getRuns($)).find(r => r.phase === 'done')?.topic
-      if (!topic) return 'Nothing here is finished.'
-      await show($, topic, 'diff')
-      return 'The diff is in the pane.'
-    }
     case 'status': return printed($, ['status', '--host', 'claude'])
-    case 'team': return printed($, ['team', '--host', 'claude', ...(rest ? rest.split(/\s+/) : [])])
-    case 'capabilities': return printed($, ['capabilities', ...(rest ? [rest] : [])])
-    case 'retro': return printed($, ['retro', '--host', 'claude'])
-    case 'stats': return printed($, ['stats', ...['--here', '--demos'].filter(o => rest.split(/\s+/).includes(o))])
-    case 'doctor': return printed($, ['doctor', '--host', 'claude', ...(ctx.team ? ['--team', ctx.team] : []), ...(rest === '--live' ? ['--live'] : [])])
     case 'worker': return addWorker($, first, more.join(' ').trim())
     case 'stop': return stopWorker($, first)
-    case 'help': return HELP
     default: return `There is no /swarm ${sub}. To have agents solve something: /swarm solve ${sub} ${rest}\n\n${HELP}`.trim()
   }
 }
 
-// Reading is open to anyone; everything else spends money or changes files, so only the user may ask for it.
-const READ_ONLY = ['', 'status', 'diff', 'capabilities', 'retro', 'stats', 'doctor', 'help']
+/** The forms of /swarm-board that only read. Matched whole, so no extra word or option can slip a post past. */
+function isBoardRead(args: string): boolean {
+  const topic = '(?!(?:say|reply)(?:\\s|$))[a-z0-9][a-z0-9_-]{0,63}|#?\\d+'
+  return new RegExp(`^(?:|diff|(?:${topic})(?:\\s+diff)?|diff\\s+(?:${topic}))$`).test(args)
+}
+
+async function board($: $, args: string): Promise<string> {
+  // The message stays one argument, so its spacing and line breaks reach the core as typed.
+  const post = /^(?:(\S+)\s+)??(say|reply)\s+([\s\S]+)$/.exec(args)
+  let words = post ? [post[1], post[2], post[3]].filter((w): w is string => Boolean(w)) : args.split(/\s+/).filter(Boolean)
+  // The core wants the topic before diff or say, and takes a number without its '#'.
+  if (!post && words[0] === 'diff' && words[1]) words = [words[1], 'diff']
+  if (words.length && ['diff', 'say', 'reply'].includes(words[0]!)) {
+    const names = words[0] === 'diff'
+      ? (await getRuns($)).filter(r => r.actions.some(a => a.id === 'diff')).map(r => r.topic)
+      : await topicNames($)
+    if (names.length === 0) return words[0] === 'diff' ? 'Nothing here has a diff.' : 'There is no topic to post on yet.'
+    if (names.length > 1) return `Which one? /swarm-board <topic> ${words[0]}. Topics: ${names.join(', ')}`
+    words = [names[0]!, ...words]
+  }
+  if (words[0]) words[0] = words[0].replace(/^#(?=\d+$)/, '')
+  return render($, ['board', ...words])
+}
+
+async function topicNames($: $): Promise<string[]> {
+  const r = await swarm($, ['board', '--json'])
+  return r.ok ? (JSON.parse(r.out) as { topic: string }[]).map(t => t.topic) : []
+}
+
+/** What Claude may do with the team by itself. Any verb or form not listed here is the user's. */
+function isOpenTeam(verb: string, args: string[]): boolean {
+  switch (verb) {
+    case '': case 'compose': case 'list': case 'retro': case 'doctor': return args.length === 0
+    case 'capabilities': return args.every(a => !a.startsWith('-'))
+    case 'stats': return args.every(a => a === '--here' || a === '--demos')
+    // Saving is how a team described in words gets kept.
+    case 'save': return args.length >= 2 && NAME_RE.test(args[0] ?? '') && args.every(a => !a.startsWith('-'))
+    default: return false
+  }
+}
+
+/** The current team and what is installed, for Claude to turn the user's words into a saved team. */
+async function compose($: $): Promise<string> {
+  const team = await render($, ['team'])
+  const models = await printed($, ['capabilities'])
+  return [
+    team,
+    models,
+    'Ask the user to pick one of the presets above or to describe a team in plain English, and wait for the answer.',
+    'Then save it by running: /swarm-team save <name> <agent[:model],...>',
+    'Use only agents and models listed above. Save nothing before the user has answered.',
+  ].join('\n\n')
+}
+
+async function teamCommand($: $, verb: string, args: string[]): Promise<string> {
+  const rest = args.join(' ')
+  switch (verb) {
+    case 'retro': return printed($, ['retro', '--host', 'claude'])
+    case 'capabilities': return printed($, ['capabilities', ...(rest ? [rest] : [])])
+    case 'stats': return printed($, ['stats', ...['--here', '--demos'].filter(o => args.includes(o))])
+    case 'doctor': return printed($, ['doctor', '--host', 'claude', ...(ctx.team ? ['--team', ctx.team] : []), ...(rest === '--live' ? ['--live'] : [])])
+    case 'learn': {
+      const topic = (await getRuns($)).some(r => r.topic === args[0]) ? args[0]! : ''
+      return perform($, 'learn', rest.slice(topic.length).trim(), topic)
+    }
+    // The core has no `set`: it takes the team itself.
+    case 'set':
+      return args.length ? printed($, ['team', '--host', 'claude', ...args]) : 'Usage: /swarm-team set <agent[:model],...>'
+    // use, save, delete, auto, list, or a team spelled out.
+    default: return printed($, ['team', '--host', 'claude', verb, ...args])
+  }
+}
 
 export const register: Register = (on, options) => {
   const set = (options ?? {}) as { team?: string; maxWorkers?: number }
@@ -123,11 +179,16 @@ export const register: Register = (on, options) => {
     ctx.cwd = e.cwd
     // immediate: a plan may be waiting while Claude is in the middle of a turn.
     await $.command.register({
-      name: 'swarm', immediate: true, argumentHint: 'solve <problem> | demo | approve | apply | status | help',
+      name: 'swarm', immediate: true, argumentHint: '<problem> | status | approve | apply | help',
       description: 'Have Claude, Antigravity and pi solve a problem together',
     })
     await $.command.register({
-      name: 'board', immediate: true, argumentHint: '[topic]', description: 'Read what the swarm agents wrote',
+      name: 'swarm-board', immediate: true, argumentHint: '[#|topic] [diff | say <msg> | all]',
+      description: 'Read what the swarm agents wrote',
+    })
+    await $.command.register({
+      name: 'swarm-team', immediate: true, argumentHint: '[compose | list | use | save | doctor]',
+      description: 'See, compose and check the swarm team',
     })
     if ((await getView($)).isActive) startTimer($) // a reload keeps what the user switched on
     return next(e)
@@ -138,38 +199,38 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  on('command.run', { command: 'board' }, async ($, e) => {
-    const [, topic = '', verb = '', words = ''] = /^(\S*)\s*(say|reply)?\s*([\s\S]*)$/.exec(e.args.trim()) ?? []
-    if (topic && !TOPIC_RE.test(topic)) return { text: `"${topic}" is not a topic name.`, isTextDisplayOnly: true }
-    if (verb) {
-      // Posting as the user is the user's to do, never the model's.
-      if (e.origin.kind !== 'composer' && e.origin.kind !== 'bridge') return { text: '/board say must be typed by the user.', isTextDisplayOnly: true }
-      await activate($)
-      const [, id = '', text = ''] = verb === 'reply' ? /^(\S+)\s+([\s\S]+)$/.exec(words.trim()) ?? [] : ['', '', words]
-      if (verb === 'reply' && !/^\d{3,}-[a-z][a-z0-9_-]{0,31}$/.test(id)) return { text: 'Say which post: /board <topic> reply <id> <text>', isTextDisplayOnly: true }
-      return { text: await reply($, topic, text, id || undefined), isTextDisplayOnly: true }
-    }
-    await activate($)
-    const shown = topic || (await getView($)).topic || (await getRuns($))[0]?.topic || ''
-    await show($, shown, 'talk', true)
-    return { text: shown ? `Discussion of ${shown} is in the pane.` : 'No discussion yet. Start one: /swarm solve <problem>',
-      isTextDisplayOnly: true }
-  })
-
   on('command.run', { command: 'swarm' }, async ($, e) => {
     const [, sub = '', rest = ''] = /^(\S*)\s*([\s\S]*)$/.exec(e.args.trim()) ?? []
     const isUser = e.origin.kind === 'composer' || e.origin.kind === 'bridge'
-    if (!isUser && (!READ_ONLY.includes(sub) || rest.includes('--live'))) { // --live costs agent turns
+    // Reading is open to anyone; everything else spends money or changes files, so only the user may ask for it.
+    if (!isUser && !['', 'status', 'diff', 'help'].includes(sub)) {
       return { text: `/swarm ${sub} must be typed by the user.`, isTextDisplayOnly: true }
     }
-    await activate($)
+    const broken = await activate($)
+    if (broken && !NEEDS_NO_RUNS.includes(sub)) return { text: `${broken}\nCheck the setup: /swarm-team doctor`, isTextDisplayOnly: true }
     return { text: await run($, sub, rest.trim()), isTextDisplayOnly: true }
   })
 
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.props.hasSurvey) return next(e)
-    return (await drawBand($, e)) ?? next(e)
+  on('command.run', { command: 'swarm-board' }, async ($, e) => {
+    const args = e.args.trim()
+    const isUser = e.origin.kind === 'composer' || e.origin.kind === 'bridge'
+    // Posting as the user is the user's to do, never the model's.
+    if (!isUser && !isBoardRead(args)) return { text: `/swarm-board ${args} must be typed by the user.`, isTextDisplayOnly: true }
+    await activate($)
+    return { text: await board($, args), isTextDisplayOnly: true }
   })
 
-  on('ui.render', { component: 'Pane', requestId: 'swarm' }, ($, e) => drawPane($, e))
+  on('command.run', { command: 'swarm-team' }, async ($, e) => {
+    const [verb = '', ...args] = e.args.trim().split(/\s+/)
+    const isUser = e.origin.kind === 'composer' || e.origin.kind === 'bridge'
+    if (!isUser && !isOpenTeam(verb, args)) {
+      return { text: `/swarm-team ${verb} must be typed by the user.`, isTextDisplayOnly: true }
+    }
+    const broken = await activate($)
+    // learn acts on a run, so it needs the status; the rest say their own errors.
+    if (broken && verb === 'learn') return { text: `${broken}\nCheck the setup: /swarm-team doctor`, isTextDisplayOnly: true }
+    // The one answer meant for Claude to act on (omit isTextDisplayOnly so Claude receives it).
+    if (verb === '' || verb === 'compose') return { text: await compose($) }
+    return { text: await teamCommand($, verb, args), isTextDisplayOnly: true }
+  })
 }

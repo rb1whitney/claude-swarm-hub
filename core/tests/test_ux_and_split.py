@@ -3,25 +3,19 @@
 import json
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from fakes import Sandbox, env, flow, git
 
 
 class PresetsAndConfigTest(Sandbox):
-    def test_presets_and_watch_window_survive_team_auto(self):
+    def test_presets_survive_team_auto(self):
         self.assertEqual(self.swarm("team", "save", "regular", "agy,claude:sonnet,agy")[0], 0)
         self.assertEqual(self.swarm("team", "use", "regular")[0], 0)
-        self.assertEqual(self.swarm("team", "window", "on")[0], 0)
         self.assertEqual(env.saved_team(), "agy,claude:sonnet,agy")
-        self.assertTrue(env.watch_window_enabled())
-        # `team auto` clears only `team`, keeping presets and watch_window intact.
+        # `team auto` clears only `team`, keeping presets intact.
         self.assertEqual(self.swarm("team", "auto")[0], 0)
         self.assertIsNone(env.saved_team())
         self.assertEqual(env.saved_presets(), {"regular": "agy,claude:sonnet,agy"})
-        self.assertTrue(env.watch_window_enabled())
-        self.assertEqual(self.swarm("team", "window", "off")[0], 0)
-        self.assertFalse(env.watch_window_enabled())
         self.assertEqual(self.swarm("team", "delete", "regular")[0], 0)
         self.assertEqual(env.saved_presets(), {})
 
@@ -56,13 +50,6 @@ class PresetsAndConfigTest(Sandbox):
         self.assertEqual(self.swarm("answer", "t1", "duo")[0], 0)
         self.assertEqual([m["name"] for m in self.state()["team"]], ["agy-lead", "claude-builder"])
         self.assertTrue(Path(self.state()["worktree"]).is_dir())
-
-    def test_watch_if_enabled_does_not_open_window_by_default(self):
-        with mock.patch("subprocess.Popen") as popen:
-            code, out, _ = self.swarm("watch", "--window", "--if-enabled")
-        self.assertEqual(code, 0)
-        self.assertIn("watch_window is off", out)
-        popen.assert_not_called()
 
     def test_cleanup_does_not_delete_uncreated_branch(self):
         git(self.repo, "branch", "solve/t1")

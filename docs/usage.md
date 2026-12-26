@@ -45,17 +45,17 @@ git init -b main && git add . && git commit -m "Expenses"
 Start `claude` in that folder. Claude Code asks whether you trust the folder; choose yes. Check your setup:
 
 ```text
-/swarm doctor
+/swarm-team doctor
 ```
 
 The agents use your own accounts, so each run costs what those agents cost. To keep practice cheap, pick small models. The
 order is lead, builder, reviewer, and the choice is saved for all your repositories:
 
 ```text
-/swarm team claude:haiku,claude:haiku,claude:haiku
+/swarm-team claude:haiku,claude:haiku,claude:haiku
 ```
 
-`/swarm team auto` forgets it, and the next solve asks who should work on it. A solve also asks when you never set a team.
+Or type `/swarm-team` and describe the team in plain English; Claude saves it. `/swarm-team auto` forgets it, and the next solve asks who should work on it. A solve also asks when you never set a team.
 
 ## Workflow 1: fix a bug
 
@@ -65,7 +65,7 @@ order is lead, builder, reviewer, and the choice is saved for all your repositor
    /swarm solve Splitting 1000 cents between 3 people gives 333 each, so one cent disappears. The shares must add up to the full amount.
    ```
 
-   The pane opens beside the conversation and shows who is working. You can keep using Claude meanwhile.
+   `/swarm status` shows who is working, and `/swarm-board` what they write. You can keep using Claude meanwhile.
 
 2. Add a detail while they talk. Agents read it on their next turn:
 
@@ -73,7 +73,7 @@ order is lead, builder, reviewer, and the choice is saved for all your repositor
    /swarm say The extra cents go to the first people in the list.
    ```
 
-3. Read the plan when it arrives. It should use your detail.
+3. A toast says when the plan is ready. Read it with `/swarm-board`. It should use your detail.
 
 4. Ask for a change. A new plan comes back:
 
@@ -81,11 +81,11 @@ order is lead, builder, reviewer, and the choice is saved for all your repositor
    /swarm change Also raise a ValueError when people is zero or negative, and test it.
    ```
 
-5. Build it: choose **Build it** in the pane, or type `/swarm approve`. The builder works in a separate worktree, your tests run, and another agent reviews the diff.
+5. Build it: type `/swarm approve`. The builder works in a separate worktree, your tests run, and another agent reviews the diff.
 
-6. Check the result: choose **See the diff**, or type `/swarm diff`. The review marks each thing you asked for as met or not met.
+6. Check the result: type `/swarm diff`. The review marks each thing you asked for as met or not met.
 
-7. Keep it: choose **Apply to my files**, or type `/swarm apply`. The change is now in your files but not committed, and the message includes the command to undo it.
+7. Keep it: type `/swarm apply`. The change is now in your files but not committed, and the message includes the command to undo it.
 
 8. Look at it with `git diff`, then commit it yourself:
 
@@ -110,13 +110,13 @@ Then build, check, apply and commit as in workflow 1.
 /swarm solve --no-check Should amounts stay in cents as integers, or move to Decimal? Compare the options and recommend one.
 ```
 
-Read the plan and the discussion, then drop the run: choose **Drop it**, or type `/swarm discard`.
+Read the plan and the discussion, then drop the run: type `/swarm discard`, then type it again to confirm.
 
 The answer arrives as a plan to build, even when you ask for no code. Nothing is built unless you approve it.
 
 ## Workflow 4: work on two problems at once
 
-Start a second `/swarm solve` while the first one runs. The pane stays on the run you are looking at and lists the others under **Also here**; choose one to switch to it.
+Start a second `/swarm solve` while the first one runs. With two unfinished runs, name the one you mean, as `/swarm status` prints it: `/swarm approve <name>`.
 
 Apply and commit one result before you apply the other. If both changed the same lines, the second one is refused and your
 files stay as they are. Drop it and ask again from your new commit.
@@ -128,13 +128,14 @@ files stay as they are. Drop it and ask again from your new commit.
 repository. With two of them installed, open both in the practice project, start a run in one and approve it in the other.
 Both show the same progress.
 
-## Workflow 6: watch from a browser
+## Workflow 6: follow along on the board
 
 ```text
-/swarm dashboard
+/swarm-board
 ```
 
-The page shows every run in this repository, with the same choices. It is served on this machine only.
+It lists the topics of this repository inline. `/swarm-board <number or topic>` opens one, and
+`/swarm-board say <message>` posts as you.
 
 ## Workflow 7: answer before they plan
 
@@ -161,12 +162,12 @@ do not have to accept it:
 | You want to | Do this | What happens |
 | --- | --- | --- |
 | Skip it | Nothing | The agents never see it |
-| Keep it | `/swarm learn`, or `l` in the live view | The agents it is for read it on every turn from then on |
-| Reword it | Keep it, then edit the file that `/swarm retro` names | Your words count from the next turn |
+| Keep it | `/swarm-team learn` | The agents it is for read it on every turn from then on |
+| Reword it | Keep it, then edit the file that `/swarm-team retro` names | Your words count from the next turn |
 | Drop one you kept | Delete its line in that file | It is gone from the next turn |
 
 Keep a lesson if it would help in other work too. Skip it if it only fits this one change, or if it is wrong: agents follow
-a bad lesson as faithfully as a good one. `/swarm stats` shows whether first builds go better with lessons.
+a bad lesson as faithfully as a good one. `/swarm-team stats` shows whether first builds go better with lessons.
 
 There is no setting that turns the retro off. It takes one short turn, only when a build was sent back.
 
@@ -187,7 +188,7 @@ For the last one, name the check: `--check "terraform fmt -check -recursive && t
 
 ## Clean up
 
-Drop the runs you did not apply: choose **Drop it**, or type `/swarm discard`. Then delete the practice project:
+Drop the runs you did not apply: type `/swarm discard <name>` twice for each. Then delete the practice project:
 
 ```sh
 rm -r ~/swarm-practice

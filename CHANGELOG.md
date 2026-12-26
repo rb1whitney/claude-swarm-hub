@@ -5,6 +5,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Everything is printed inline. The pane, the line above the prompt and the browser dashboard are gone.
+- `/board` is now `/swarm-board`. Team, model, retro, lesson, stats and doctor commands moved from `/swarm` to
+  `/swarm-team`; a bare `/swarm-team` lets you describe a team in plain English.
+- `/swarm discard` must be typed twice, and with more than one unfinished solve a command asks which one you mean.
+
 - The first solve shows your agents and their models, offers a few ways to start and asks who should work on it, before
   any agent starts. It used to include every agent that was installed. `none` means no swarm. `stats` compares teams.
 - `demo` always asks who should work on it, and starts with teams led by the agent you are in, whatever team is saved.

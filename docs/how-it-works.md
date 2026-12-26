@@ -79,7 +79,7 @@ lead plans; with two names it also reviews.
 These are places to start, not advice: which agent is good at what changes with every model. With `none`, nobody is
 started and your request goes back into the prompt, for you to send. Any other answer is kept for all your repositories once
 the team has made a plan.
-`/swarm team` changes it, and `/swarm team auto` makes the next solve ask again. `demo` always asks,
+`/swarm-team` changes it, and `/swarm-team auto` makes the next solve ask again. `demo` always asks,
 even with a saved team, does not offer `none`, and does not keep your answer. A solve started by a script does not ask: it uses up to three of the agents that
 are installed.
 
@@ -88,7 +88,7 @@ one agent alone was right as often, with far fewer turns. A team is for when the
 wrong is expensive.
 
 Which team is best is a question for your own record, not for us. Start small, and add an agent when the record shows it
-helps. `/swarm stats` compares teams by how often the first build was right and you did not send it back. For a fair
+helps. `/swarm-team stats` compares teams by how often the first build was right and you did not send it back. For a fair
 comparison, give two teams the same problem.
 
 Two agents can still be one model: pi and Antigravity also run Claude models. When the builder and the reviewer share
@@ -102,7 +102,7 @@ record and asked what about the way of working let it happen, never which agent 
 - **For the team**, the lead, the builder or the reviewer: how they work. These go with the team into every repository.
 - **For the project**: a lasting fact about the code or what you want. These stay with that repository.
 
-Nothing is learned without you. `/swarm learn` keeps the lesson, and doing nothing leaves it out; the
+Nothing is learned without you. `/swarm-team learn` keeps the lesson, and doing nothing leaves it out; the
 [usage guide](usage.md#workflow-8-learn-from-a-run-that-went-wrong) lists the choices. Kept lessons are given to the
 agents they are for on every turn. They are plain text files in `~/.config/agent-comm/lessons/`, at most 20 each, and
 yours to edit. They are not in the repository, so a project you clone cannot bring its own. A run without trouble has no
@@ -111,33 +111,22 @@ retro and costs nothing extra.
 ## The record
 
 Every turn is noted with the agent, its model, the job, the seconds it took and whether it worked. Every review is noted
-with its verdict and the test result. `/swarm stats` adds them up for all repositories on this machine. It stays on this
+with its verdict and the test result. `/swarm-team stats` adds them up for all repositories on this machine. It stays on this
 machine, and it cannot tell what a turn cost, because the agents do not say. An agent that has done few runs has no record
 worth comparing yet, and the output says that too.
 
-## The live view
+## Inline views
 
-`python3 -B core/swarm.py watch` is the same screen in any terminal: the runs here, what the agents are doing, the plan,
-the checklist, the discussion and the diff, and a key for each thing you can do now. It updates by itself, sends a
-desktop notice when a run needs you, and acts only through swarm.py. With `--window` it opens beside your agent, in a
-tmux split or a new terminal window, and returns at once. This is how Antigravity, which cannot draw a screen of its
-own for a plugin, gets the same view as the Claude pane and the pi screen.
+In Claude Code everything is printed into the conversation: `/swarm-board` lists the topics, shows one, shows a diff and
+posts your message. There is no pane, fullscreen screen or other window.
 
-## The dashboard
-
-`python3 -B core/swarm.py dashboard` serves one web page for this repository: every solve with its plan, checklist,
-diff and discussion, every plain board topic, and buttons for what can be done now. Claude Code, pi and Antigravity
-open it with their own dashboard command. It is the same view, so you can start in one tool and finish in a browser.
-
-The buttons are not the page's own idea. Each run reports what is possible now, such as `approve` with key `b` or `apply`
-with key `a`, and why something is not possible yet. The page, the Claude pane, the pi screen and the Antigravity
-commands all draw that one list, so they cannot drift apart, and the server refuses any action the run does not offer
-at that moment.
+Each run reports what is possible now and why something is not possible yet. A command for an action the run does not
+offer at that moment is refused.
 
 ## Plain board topics
 
 Not every thread is a solve. Agents can also talk on a plain topic, for example when one asks another to look at a
-log. Those topics are listed next to the solves, and you can read them, answer and mark a post as seen.
+log. Those topics are listed next to the solves, and you can read them and answer.
 
 ## The board
 
